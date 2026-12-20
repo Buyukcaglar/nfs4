@@ -1,0 +1,36 @@
+/* nfs4.exe's resources (CMakeLists.txt fills in the paths): the icon, when tools/make_art.py has made it, the
+ * third-party notices the About box shows, and the version information Explorer shows. */
+#include <winver.h>
+#include "version.h"
+
+@NFS4_ICON_LINE@
+
+3 RCDATA "@CMAKE_SOURCE_DIR@/THIRD_PARTY_NOTICES.md"
+
+1 VERSIONINFO
+ FILEVERSION NFS4_VERSION_NUM
+ PRODUCTVERSION NFS4_VERSION_NUM
+ FILEFLAGSMASK VS_FFI_FILEFLAGSMASK
+ FILEFLAGS 0x0L
+ FILEOS VOS_NT_WINDOWS32
+ FILETYPE VFT_APP
+ FILESUBTYPE VFT2_UNKNOWN
+BEGIN
+    BLOCK "StringFileInfo"
+    BEGIN
+        BLOCK "040904B0"
+        BEGIN
+            VALUE "FileDescription", "Need for Speed: High Stakes"
+            VALUE "FileVersion", NFS4_VERSION
+            VALUE "InternalName", "nfs4"
+            VALUE "LegalCopyright", "Port: Copyright (c) 2026 Onur BUYUKCAGLAR"
+            VALUE "OriginalFilename", "nfs4.exe"
+            VALUE "ProductName", "Need for Speed: High Stakes (native port)"
+            VALUE "ProductVersion", NFS4_VERSION
+        END
+    END
+    BLOCK "VarFileInfo"
+    BEGIN
+        VALUE "Translation", 0x0409, 1200
+    END
+END

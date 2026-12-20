@@ -1,0 +1,44 @@
+{
+  "$schema": "https://recomp.fyi/schema/v1.json",
+  "game": "Need for Speed: High Stakes",
+  "system": "PC (Windows)",
+  "type": "recomp",
+  "original": {
+    "region": "USA (High Stakes) and Europe (Road Challenge) PC discs",
+    "revision": "nfs4.exe of the Modern Patch v0.1.0 by VEG (1,984,512 bytes), applied over the retail game",
+    "sha1": "42de6dfda4a5f86d7b83474bb4f64af8fa5e1b98"
+  },
+  "project": "Need for Speed: High Stakes native port (NFS4)",
+  "status": "in development",
+  "targets": [
+    "Windows",
+    "PS3",
+    "PS Vita"
+  ],
+  "approach": "Static recompilation of the Modern Patch's nfs4.exe to byte-order-neutral C, with native renderer (RSX, GXM, OpenGL), sound, input and Win32 runtime; no emulator or compatibility layer",
+  "maintainers": [
+    {
+      "name": "Onur BUYUKCAGLAR",
+      "link": "https://github.com/Buyukcaglar"
+    }
+  ],
+  "links": [
+    {
+      "label": "RecompLauncher",
+      "url": "https://recomplauncher.com"
+    }
+  ],
+  "launchers": [
+    {
+      "path": "recomplauncher.json",
+      "format": "RecompLauncher"
+    }
+  ],
+  "tags": [
+    "need-for-speed",
+    "electronic-arts",
+    "racing",
+    "1999",
+    "static-recompilation"
+  ]
+}

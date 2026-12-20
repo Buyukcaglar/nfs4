@@ -1,6 +1,7 @@
 {
   "$schema": "https://recomp.fyi/schema/v1.json",
   "game": "Need for Speed: High Stakes",
+  "wikidata": "Q1309459",
   "system": "PC (Windows)",
   "type": "recomp",
   "original": {
@@ -9,7 +10,7 @@
     "sha1": "42de6dfda4a5f86d7b83474bb4f64af8fa5e1b98"
   },
   "project": "Need for Speed: High Stakes native port (NFS4)",
-  "status": "in development",
+  "status": "released",
   "targets": [
     "Windows",
     "PS3",
@@ -39,6 +40,9 @@
     "electronic-arts",
     "racing",
     "1999",
+    "force-feedback",
+    "network-play",
     "static-recompilation"
-  ]
+  ],
+  "notes": "v1.0 (2026-12-21) is the first release (Windows, PS3, PS Vita): 1920x1080 on PS3 and 960x544 on PS Vita, the screen's own resolution on Windows, the view widened to the screen with the HUD at 4:3, graphics options at their highest, controllers with rumble, steering wheels with force feedback (Windows, and Logitech wheels on PS3), 3D sound with surround and reverb on Windows, split screen and LAN races between all three. Game folders from the US High Stakes and European Road Challenge PC discs work; the downloads contain no game data."
 }

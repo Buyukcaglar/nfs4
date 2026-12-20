@@ -8,6 +8,10 @@ and controls. There is no emulator and no Windows compatibility layer.
 **The downloads contain no game data. You need your own copy of the game** (a PC disc) and the free
 Modern Patch v0.1.0 by VEG ([veg.by](https://veg.by)).
 
+| PlayStation 3 | PS Vita |
+|---|---|
+| ![A race on the PS3](screenshots/nfs4-ps3.jpg) | ![A race on the PS Vita](screenshots/nfs4-psvita.png) |
+
 ## What it does
 
 - **Native screen sizes and widescreen:**

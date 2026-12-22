@@ -1,4 +1,4 @@
-Need for Speed: High Stakes - native Windows port, v1.0
+Need for Speed: High Stakes - native Windows port, v1.0.1
 https://github.com/Buyukcaglar/nfs4
 
 This program is made from a translation of the game's own program. It contains none of the game's

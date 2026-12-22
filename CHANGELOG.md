@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.0.1: 2026-12-22
+
+- **Pause menu speed** ([NFS3 #25](https://github.com/Buyukcaglar/NFS3/issues/25), Windows): while the
+  race's pause menu was open the game's clock could run slow, and after closing it the race ran too fast
+  for a moment while the clock caught up. Both are gone.
+- The PS3 and PS Vita programs are the same as in 1.0 apart from the version number.
+
 ## 1.0: 2026-12-21
 
 - First version: Windows, PS3 and PS Vita.

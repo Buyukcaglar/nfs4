@@ -31,7 +31,7 @@ OUT = os.path.join(WORK, 'vita')
 TITLE = 'Need for Speed: High Stakes'
 SHORT_TITLE = TITLE                    # the name under the bubble: the full title (owner's request)
 TITLE_ID = 'NFS400001'
-APP_VER = '01.00'
+APP_VER = '01.01'
 
 MBEDTLS = os.path.join(ROOT, '_work', 'ext', 'mbedtls-3.6.8')   # tools/fetch_deps.py
 SRCS = ['src/x86/x86.c', 'src/runtime/core.c', 'src/runtime/galloc.c', 'src/runtime/sched.c', 'src/runtime/win_kernel.c',
@@ -116,9 +116,9 @@ def frame(fid, text, attrs, style):
 
 
 def display_version():
-    """APP_VER as players read it: 01.00 -> v1.0, 01.23 -> v1.23"""
+    """APP_VER as players read it: 01.00 -> v1.0, 01.01 -> v1.0.1, 01.20 -> v1.2"""
     major, minor = APP_VER.split('.')
-    return 'v%d.%s' % (int(major), minor.rstrip('0') or '0')
+    return 'v%d.%s' % (int(major), minor[0]) + ('.' + minor[1] if minor[1] != '0' else '')
 
 
 def template():

@@ -21,7 +21,7 @@ from ps3env import ROOT, WORK, SCETOOL, tool, env  # noqa: E402
 TITLE = 'Need for Speed: High Stakes'
 TITLE_ID = 'NFS400001'
 CONTENT_ID = 'UP0001-NFS400001_00-NFS4PS3NATIVE001'
-APP_VER = '01.00'
+APP_VER = '01.01'
 OUT = os.path.join(WORK, 'ps3')
 DEFAULT_DATA = os.path.join(WORK, 'game')      # disc data + savedata with the Modern Patch applied
 # Game data shipped in USRDIR/GAME: the patched executable (loaded as data by the runtime), its settings

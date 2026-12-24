@@ -232,10 +232,16 @@ API(directserve) {
     /* The game's mixer and sound tick run here, inside the game's own sound lock (the critical
      * section its service thread holds around this call), so they may run beside the other game
      * threads, as on Windows: with rt_par_sound the run token goes to another thread meanwhile
-     * (sched.c rt_par_begin; never in deterministic mode). */
-    rt_par_begin(c);
-    pull(c, need);
-    rt_par_end(c);
+     * (sched.c rt_par_begin; never in deterministic mode). Only with every lock the mixer is known
+     * to take in hand (rt_mix_lock), so it never waits for one in there; otherwise, and until the
+     * locks are known, the block is mixed under the token as before. */
+    if (rt_par_sound) {
+        int par = rt_mix_lock(c);
+        if (par) rt_par_begin(c);
+        pull(c, need);
+        if (par) rt_par_end(c);
+        rt_mix_unlock(c);
+    } else pull(c, need);
     for (i = 0; i < need * 2; i++) S.host[i] = (int16_t)LD16(S.gbuf + i * 2u);   /* the game writes little-endian */
     rt_det_audio(S.host, need);         /* deterministic check: the sound stream (core.c) */
     if (S.null_sink) S.null_pushed += need;

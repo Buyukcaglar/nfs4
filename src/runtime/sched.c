@@ -492,9 +492,55 @@ API(SleepEx) {
 
 /* critical sections: LockCount +4, RecursionCount +8, OwningThread +12 */
 API(InitializeCriticalSection) { memset(X86_PTR(ARG(0)), 0, 24); ST32(ARG(0) + 4, INFINITE); RET(1, 0); }
-API(DeleteCriticalSection) { RET(1, 0); }
+/* The locks the sound mixer takes besides those its thread already holds, learned as it takes them
+ * (eacsnd.c, directserve). From the NFSPU port, where mixing in parallel without them deadlocked: its game
+ * takes the sound lock and the streaming lock in the other order while loading. Used by the run token's
+ * holder only. */
+static Cpu *g_mix_cpu;                  /* the thread that is mixing, while it does */
+static uint32_t g_mix_cs[8], g_mix_n;   /* the known ones */
+static uint32_t g_mix_took[8], g_mix_held;   /* the ones taken for this block */
+
+static void cs_take(Cpu *c, uint32_t cs) { ST32(cs + 12, c->thread_id); ST32(cs + 8, LD32(cs + 8) + 1); }
+static void cs_drop(Cpu *c, uint32_t cs) {
+    uint32_t n = LD32(cs + 8);
+    if (LD32(cs + 12) != c->thread_id || !n) return;
+    ST32(cs + 8, n - 1);
+    if (n == 1) ST32(cs + 12, 0);
+}
+static void mix_note(Cpu *c, uint32_t cs) {
+    uint32_t i;
+    if (LD32(cs + 12) == c->thread_id) return;          /* held since before the mixing */
+    for (i = 0; i < g_mix_n; i++) if (g_mix_cs[i] == cs) return;
+    if (g_mix_n < 8) { g_mix_cs[g_mix_n++] = cs; rt_log("sched: the sound mixer takes lock %08x", cs); }
+}
+int rt_mix_lock(Cpu *c) {
+    uint32_t i;
+    g_mix_cpu = c;
+    g_mix_held = 0;
+    if (!g_mix_n || g_mix_n == 8) return 0;
+    for (i = 0; i < g_mix_n; i++) {
+        uint32_t o = LD32(g_mix_cs[i] + 12);
+        if (o && o != c->thread_id) return 0;
+    }
+    for (i = 0; i < g_mix_n; i++) cs_take(c, g_mix_took[i] = g_mix_cs[i]);
+    g_mix_held = g_mix_n;
+    return 1;
+}
+void rt_mix_unlock(Cpu *c) {
+    uint32_t i;
+    for (i = 0; i < g_mix_held; i++) cs_drop(c, g_mix_took[i]);
+    g_mix_held = 0;
+    g_mix_cpu = NULL;
+}
+
+API(DeleteCriticalSection) {
+    uint32_t i, cs = ARG(0);
+    for (i = 0; i < g_mix_n; i++) if (g_mix_cs[i] == cs) { g_mix_cs[i] = g_mix_cs[--g_mix_n]; break; }     /* its memory may be reused */
+    RET(1, 0);
+}
 API(EnterCriticalSection) {
     uint32_t cs = ARG(0), owner = LD32(cs + 12);
+    if (c == g_mix_cpu) mix_note(c, cs);
     if (!owner || owner == c->thread_id) {
         ST32(cs + 12, c->thread_id);
         ST32(cs + 8, LD32(cs + 8) + 1);
@@ -505,11 +551,7 @@ API(EnterCriticalSection) {
     RET(1, 0);
 }
 API(LeaveCriticalSection) {
-    uint32_t cs = ARG(0), n = LD32(cs + 8);
-    if (LD32(cs + 12) == c->thread_id && n) {
-        ST32(cs + 8, n - 1);
-        if (n == 1) ST32(cs + 12, 0);
-    }
+    cs_drop(c, ARG(0));
     RET(1, 0);
 }
 

@@ -23,6 +23,8 @@ NATIVE = {
     0x456c00,   # clip a triangle and draw it as a fan
     0x4f0a70,   # set up a car part's polygons
     0x434690,   # a track section's polygons
+    0x46ca20,   # samples the pixels under the sun (its read-back need not wait)
+    0x4e41b0,   # the sun's glare, the one user of that sample
     0x582a90,   # the sound mixer's resampler
     # widescreen hooks (src/runtime/wide.c)
     0x453f10,   # float projection

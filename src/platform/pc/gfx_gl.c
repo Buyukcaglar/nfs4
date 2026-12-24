@@ -532,15 +532,19 @@ static void execute(Cmd *c) {
     }
 }
 
+int gfx_fullscreen = -1;                /* --fullscreen 1, --windowed 0 (main_pc.c); -1: port.txt's fullscreen */
+
 static int render_thread(void *arg) {
+    int start_full = gfx_fullscreen >= 0 ? gfx_fullscreen : !x86_det && rt_cfg_int("fullscreen", 0) != 0;
     (void)arg;
     SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 2);
     SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 1);
     SDL_GL_SetAttribute(SDL_GL_DOUBLEBUFFER, 1);
     G.win = SDL_CreateWindow("Need for Speed: High Stakes", SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED,
-                             1280, 720, SDL_WINDOW_OPENGL | SDL_WINDOW_RESIZABLE);
+                             1280, 720, SDL_WINDOW_OPENGL | SDL_WINDOW_RESIZABLE | (start_full ? SDL_WINDOW_FULLSCREEN_DESKTOP : 0));
     if (!G.win) rt_fatal(NULL, "SDL window: %s", SDL_GetError());
     winui_attach(G.win);
+    rt_log("gfx: started %s", SDL_GetWindowFlags(G.win) & SDL_WINDOW_FULLSCREEN_DESKTOP ? "in full screen" : "in a window");
     G.ctx = SDL_GL_CreateContext(G.win);
     if (!G.ctx) rt_fatal(NULL, "GL context: %s", SDL_GetError());
     SDL_GL_MakeCurrent(G.win, G.ctx);

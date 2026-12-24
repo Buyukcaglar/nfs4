@@ -78,6 +78,9 @@ void rt_det_frame(void) {
     uint64_t h = 0xcbf29ce484222325ull;
     uint32_t at = 0, i;
     autopilot_carlog();                 /* debug aid, off unless switched on (autopilot.h) */
+#ifdef NFS4_PC_CHECKS
+    { void run_check_wait(const char *); run_check_wait("present"); }     /* native.c, NFS4_RUN_CHECK */
+#endif
     if (!x86_det) return;
     g_det_frames++;
     if (rt_det_hash_every > 1 && g_det_frames % rt_det_hash_every) { det_aud_h = 0xcbf29ce484222325ull; det_aud_n = 0; goto det_end; }
@@ -587,6 +590,10 @@ void x86_enter_slow(Cpu *c, uint32_t addr) {
     int i;
     if (g_nwatch < 0) watch_init();
     x86_enter_all = x86_prof_on || g_nwatch > 0;
+#ifdef NFS4_PC_CHECKS
+    {   extern int run_check_on; void run_check_wait(const char *);      /* native.c, NFS4_RUN_CHECK */
+        if (run_check_on > 0) { x86_enter_all = 1; if (addr == 0x510a00u) run_check_wait("frame allocator's reset"); } }
+#endif
     if (x86_prof_on) prof_enter(c, addr);
     if (g_nwatch > 0)
         for (i = 0; i < g_nwatch; i++) if (g_watch[i] == addr) watch_hit(c, addr);
@@ -620,6 +627,10 @@ static const char g_cfg_default[] =
     "# Race resolution: auto (the monitor's own, e.g. 3840x2160 on a 4K screen) or WIDTHxHEIGHT\n"
     "# (e.g. 1920x1080, lighter for older graphics cards). The menus and movies stay 640x480, scaled.\n"
     "resolution = auto\n"
+    "\n"
+    "# Start in full screen: 1 = yes, 0 = in a window. Alt+Enter switches between the two at any time. Starting the\n"
+    "# program with --fullscreen or --windowed goes before this line.\n"
+    "fullscreen = 0\n"
     "\n"
     "# Edge smoothing (multisample anti-aliasing): 0 = off, 2, 4 or 8 samples.\n"
     "antialias = 4\n"

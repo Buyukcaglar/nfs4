@@ -40,16 +40,22 @@
 #include "plat.h"
 #include "rt.h"
 #include "thrash_vjob.h"
+#include "spu/run_ps3.h"
 
 void ps3_vjob_stats(void);
 
 #include "gfx_vp_vpo.h"
 #include "gfx_fp_fpo.h"
+#include "gfx_mod_fp_fpo.h"
+#include "gfx_plain_fp_fpo.h"
+#include "gfx_tint_fp_fpo.h"
 
 #define CB_SIZE   0x100000u
 #define HOST_SIZE (32u * 1024u * 1024u)
 #define IMG_SIZE  (9u * 1024u * 1024u)        /* 1920x1080 ARGB is 7.9 MB */
-#define RING_SIZE (HOST_SIZE - CB_SIZE - IMG_SIZE)
+#define DEFER_SIZE 0x100000u                  /* the deferred 2x2 read (gfx_defer_read): one line; 1 MB keeps the ring aligned */
+#define RCMD_HALF 0x200000u                   /* the SPU runs' command segments (gfx_run), a half a frame */
+#define RING_SIZE (HOST_SIZE - CB_SIZE - IMG_SIZE - DEFER_SIZE - 2u * RCMD_HALF)
 #define MAX_TEX   4096
 
 static gcmContextData *ctx;
@@ -71,6 +77,8 @@ static u32 rt_off, depth_off;           /* render target and depth buffer (local
  * samples per pixel in storage; aa_on while the multisampled target is the one drawn to */
 static u32 aa_mode, aa_sx = 1, aa_sy = 1, aa_off, aa_depth, aa_pitch;
 static int aa_on;
+/* without anti-aliasing: the full-size colour and depth surfaces in tiled regions (0: the plain ones) */
+static u32 tl_off, tl_depth, tl_pitch;
 static u32 aniso = GCM_TEXTURE_MAX_ANISO_1;
 static u32 *rt_mem;                     /* the render target as the PPU sees it (slow to read) */
 static u32 *img;                        /* CPU image (main memory) for frame locks, top row first */
@@ -86,6 +94,12 @@ static rsxVertexProgram *vp;
 static rsxFragmentProgram *fp;
 static void *vp_ucode;
 static u32 fp_off;
+/* fragment programs, chosen by apply_state: 0 everything (gfx_fp.cg, 21 instructions), 1 modulate with fog or
+ * specular (12), 2 modulate alone (6), which most of a race is (port.txt fp_lean=0: always 0);
+ * 3 as 2 with the colour from the colour input (2 instructions; fp_lean=2) */
+static rsxFragmentProgram *fps[4];
+static u32 fps_off[4];
+static int fp_lean = 1;
 static rsxProgramConst *c_scale, *c_op, *c_flags, *c_fogcol;
 static int a_pos, a_col, a_spec, a_uv, u_tex;
 
@@ -96,7 +110,7 @@ static u32 white_off;
 
 /* state as last sent to the RSX, so unchanged state is not sent again */
 static struct {
-    int valid, tex, blend, bfn, atest, afunc, aref, dtest, dwrite, dfunc, light, linear, addr, tex_modes, aniso;
+    int valid, prog, tex, blend, bfn, atest, afunc, aref, dtest, dwrite, dfunc, light, linear, addr, tex_modes, aniso;
     u32 attr_off;                       /* the vertex attributes are bound at this ring offset (0: not bound) */
     float op[4], flags[4], fog[4], scale[4];
 } cur;
@@ -105,14 +119,30 @@ static uint32_t draws, frames, frames_t0, present_ms;
 static void self_test(void);
 
 /* frame statistics: the flip handler records how many vblanks each flipped frame stayed on screen */
-static volatile u32 flip_vb_last, flip_vb_shown;
+static volatile u32 flip_vb_last, flip_vb_shown, flips_done;
 static uint64_t present_end_us;
 static void on_flip(const u32 head) {
     u32 vb = (u32)gcmGetVBlankCount();
     (void)head;
     if (flip_vb_last) flip_vb_shown = vb - flip_vb_last;
     flip_vb_last = vb;
+    flips_done++;
     rt_flip_event(vb, plat_ticks_us());     /* every flip, queued: the display's real cadence (core.c) */
+}
+
+/* port.txt rsx_ahead: what the RSX does between queueing a flip and the vertical blank that shows it.
+ * 0: it waits, then starts on the next frame.
+ * 1: it draws the next frame (into the render target, not a display buffer) and waits only before copying it into the
+ *    display buffer, which may still be on screen. The PPU keeps the pace of 0 (it starts a frame when the one two
+ *    before it is on screen), so the picture is as recent; a slow RSX frame has up to a frame's time in hand.
+ * 2: as 1, and the PPU also runs on: up to one more frame queued, so controls act up to 1/60 s later. */
+static int rsx_ahead;
+static void wait_flips(u32 n) {
+    uint32_t t0 = plat_ticks_ms();
+    while ((s32)(flips_done - n) < 0) {
+        if (plat_ticks_ms() - t0 > 200) { rt_log("gfx: flip %u not reported (%u seen)", n, flips_done); flips_done = n; return; }
+        usleep(30);
+    }
 }
 
 /* RSX timestamps (asynchronous: the RSX stores its clock when it reaches the command, the PPU reads it
@@ -186,8 +216,11 @@ static void scale_rows(u8 mode, u32 src, u32 spitch, u32 ssx, u32 ssy, u32 dst, 
         }
 }
 
+static u32 img_pitch(void) { return small ? t_pitch : pitch; }
 static void copy_rows(u8 mode, u32 dst, u32 src, u32 y0, u32 n) {    /* images of the current surface's size */
-    rsxSetTransferImage(ctx, mode, dst, t_pitch, 0, y0, src, t_pitch, 0, y0, tw, n, 4);
+    /* the image in main memory and the display buffers have rows of their own length: a tiled surface's are longer */
+    u32 dp = dst == t_off ? t_pitch : img_pitch(), sp = src == t_off ? t_pitch : img_pitch();
+    rsxSetTransferImage(ctx, mode, dst, dp, 0, y0, src, sp, 0, y0, tw, n, 4);
     /* after a transfer the RSX no longer draws until the surface is set up again (found on
      * hardware: draws had no effect after the first present); the NFSSE renderer also does it
      * every frame */
@@ -257,6 +290,7 @@ static int pick_resolution(void) {
     return st.displayMode.resolution;
 }
 
+static int zcull_on;                    /* the full-size depth surface has a depth-culling region (rsx_zcull) */
 static void set_surface(void) {
     gcmSurface sf;
     f32 scale[4], offset[4];
@@ -281,6 +315,11 @@ static void set_surface(void) {
     for (i = 0; i < 8; i++) rsxSetViewportClip(ctx, (u8)i, (u16)tw, (u16)th);
     rsxSetZMinMaxControl(ctx, GCM_FALSE, GCM_TRUE, GCM_FALSE);
     rsxSetUserClipPlaneControl(ctx, 0, 0, 0, 0, 0, 0);
+    if (zcull_on) {
+        rsxSetZCullControl(ctx, GCM_ZCULL_LESS, GCM_ZCULL_LONES);
+        rsxSetSCullControl(ctx, GCM_SCULL_SFUNC_ALWAYS, 0, 0xff);
+        rsxSetZCullEnable(ctx, t_depth == tl_depth ? GCM_TRUE : GCM_FALSE, GCM_FALSE);
+    }
     rsxSetScissor(ctx, 0, 0, (u16)tw, (u16)th);
     cur.valid = 0;
     cur.attr_off = 0;
@@ -296,6 +335,17 @@ static rsxFragmentProgram *fp_2d(const unsigned char *blob, size_t size) {
     rt_log("gfx: fragment program texcoords %04x, 2D %04x, 3D %04x -> all 2D", p->texcoords, p->texcoord2D, p->texcoord3D);
     p->texcoord2D = p->texcoords;
     p->texcoord3D = 0;
+    /* cgcomp sets bit 31 of the last instruction's fourth word: "no perspective correction". Where that
+     * instruction reads an interpolated value (the short programs' alpha) it came out wrong wherever w is not 1. The
+     * words are stored with their halves swapped; none of the programs has constants between instructions. */
+    if (!p->num_const || p->num_const == p->num_insn) {
+        u32 *w = (u32 *)((uint8_t *)p + p->ucode_off), i, k, t, fixed = 0;
+        for (i = 0; i < p->num_insn; i++, w += 4) {
+            for (t = 0, k = 1; k < 4; k++) t |= ((w[k] >> 16) & 3u) == 1u;       /* a source of type "input" */
+            if (t && (w[3] & 0x8000u)) { w[3] &= ~0x8000u; fixed++; }
+        }
+        if (fixed) rt_log("gfx: fragment program: perspective correction restored in %u instructions", fixed);
+    }
     return p;
 }
 
@@ -359,6 +409,18 @@ void gfx_open(uint32_t *width, uint32_t *height) {
     rsxVertexProgramGetUCode(vp, &vp_ucode, &n);
     rsxFragmentProgramGetUCode(fp, &uc, &n);
     to_local(uc, n, &fp_off);
+    fps[0] = fp; fps_off[0] = fp_off;
+    fps[1] = fp_2d(gfx_mod_fp_fpo, sizeof gfx_mod_fp_fpo);
+    rsxFragmentProgramGetUCode(fps[1], &uc, &n);
+    to_local(uc, n, &fps_off[1]);
+    fps[2] = fp_2d(gfx_plain_fp_fpo, sizeof gfx_plain_fp_fpo);
+    rsxFragmentProgramGetUCode(fps[2], &uc, &n);
+    to_local(uc, n, &fps_off[2]);
+    fps[3] = fp_2d(gfx_tint_fp_fpo, sizeof gfx_tint_fp_fpo);
+    rsxFragmentProgramGetUCode(fps[3], &uc, &n);
+    to_local(uc, n, &fps_off[3]);
+    fp_lean = rt_cfg_int("fp_lean", 1);
+    rsx_ahead = rt_cfg_int("rsx_ahead", 0);
     c_scale = rsxVertexProgramGetConst(vp, "scale");
     c_op = rsxVertexProgramGetConst(vp, "op");
     c_flags = rsxVertexProgramGetConst(vp, "flags");
@@ -379,6 +441,7 @@ void gfx_open(uint32_t *width, uint32_t *height) {
     *width = disp_w;
     *height = disp_h;
     self_test();
+    gfx_defer_setup();
     {   /* anti-aliasing and anisotropic filtering (USER/port.txt), after the self-test on the plain target */
         int a = rt_cfg_int("antialias", 0), n = rt_cfg_int("anisotropy", 4);
         aniso = n >= 16 ? GCM_TEXTURE_MAX_ANISO_16 : n >= 12 ? GCM_TEXTURE_MAX_ANISO_12 : n >= 10 ? GCM_TEXTURE_MAX_ANISO_10
@@ -438,13 +501,50 @@ void gfx_open(uint32_t *width, uint32_t *height) {
                 rt_log("gfx: no RSX memory for anti-aliasing");
             }
         }
+        if (!aa_mode && rt_cfg_int("rsx_tiles", 2)) {
+            /* the same for the plain full-size surfaces: only the memory layout differs. rsx_tiles 1 tiled,
+             * 2 also the depth buffer compressed (lossless) */
+            int comp = rt_cfg_int("rsx_tiles", 2) >= 2;
+            u32 p = gcmGetTiledPitchSize(pitch), bytes = p * ((disp_h + GCM_TILE_LOCAL_ALIGN_HEIGHT - 1u) & ~(GCM_TILE_LOCAL_ALIGN_HEIGHT - 1u));
+            void *c = NULL, *d = NULL;
+            s32 e = -1;
+            bytes = (bytes + GCM_TILE_ALIGN_SIZE - 1u) & ~(GCM_TILE_ALIGN_SIZE - 1u);
+            if (p) { c = rsxMemalign(GCM_TILE_ALIGN_OFFSET, bytes); d = rsxMemalign(GCM_TILE_ALIGN_OFFSET, bytes); }
+            if (c && d) {
+                u32 co, zo;
+                memset(c, 0, bytes);
+                rsxAddressToOffset(c, &co); rsxAddressToOffset(d, &zo);
+                e = gcmSetTileInfo(0, GCM_LOCATION_RSX, co, bytes, p, GCM_COMPMODE_DISABLED, 0, 0);
+                if (!e) e = gcmBindTile(0);
+                if (!e) e = gcmSetTileInfo(1, GCM_LOCATION_RSX, zo, bytes, p, comp ? GCM_COMPMODE_Z32_SEPSTENCIL_REGULAR : GCM_COMPMODE_DISABLED, 0, 2);
+                if (!e) e = gcmBindTile(1);
+                if (!e && comp && rt_cfg_int("rsx_zcull", 0)) {
+                    /* depth culling: blocks of pixels behind what is drawn already are dropped before they are
+                     * shaded; the picture is the same. The region needs a compressed depth surface. */
+                    s32 z = gcmBindZcull(0, zo, (disp_w + GCM_ZCULL_ALIGN_WIDTH - 1u) & ~(GCM_ZCULL_ALIGN_WIDTH - 1u), (disp_h + GCM_ZCULL_ALIGN_HEIGHT - 1u) & ~(GCM_ZCULL_ALIGN_HEIGHT - 1u), 0,
+                                         GCM_ZCULL_Z24S8, GCM_SURFACE_CENTER_1, GCM_ZCULL_LESS, GCM_ZCULL_LONES, GCM_SCULL_SFUNC_ALWAYS, 0, 0xff);
+                    zcull_on = !z;
+                    rt_log("gfx: depth culling %s (%d)", z ? "REFUSED" : "on", (int)z);
+                }
+                if (!e) {
+                    tl_off = co; tl_depth = zo; tl_pitch = p;
+                    tw = disp_w; th = disp_h; t_pitch = p; t_off = co; t_depth = zo;
+                    set_surface();
+                    rsxClearSurface(ctx, GCM_CLEAR_R | GCM_CLEAR_G | GCM_CLEAR_B | GCM_CLEAR_A | GCM_CLEAR_Z | GCM_CLEAR_S);
+                    wait_label();
+                }
+            }
+            if (!tl_off) { if (c) rsxFree(c); if (d) rsxFree(d); }
+            rt_log("gfx: full-size surfaces %s, pitch %u, %u bytes each, depth compression %s (%d)", tl_off ? "tiled" : "PLAIN (tiling failed)", p, bytes,
+                   comp ? "on" : "off", e);
+        }
         rt_log("gfx: anti-aliasing %ux, anisotropic filtering level %u", aa_on ? aa_sx * aa_sy : 1, aniso);
         /* requested against effective: a fallback (no RSX memory for the samples) must show in every log,
          * so a run at lower quality is never read as a faster one */
         rt_log("quality: display %ux%u; antialias requested %d, effective %ux%s; mipmaps %d; anisotropy requested %d, RSX level %u; "
                "surface layout rsx_tiles %d",
                disp_w, disp_h, a, aa_on ? aa_sx * aa_sy : 1, (a >= 2) != (aa_on != 0) ? " (FALLBACK: not as requested)" : "",
-               rt_cfg_int("mipmaps", 1), n, aniso, aa_on ? rt_cfg_int("rsx_tiles", 2) : 0);
+               rt_cfg_int("mipmaps", 1), n, aniso, aa_on || tl_off ? rt_cfg_int("rsx_tiles", 2) : 0);
     }
     rt_log("gfx: RSX display %ux%u (resolution id %d); programs %s, attribs %d %d %d %d, texture unit %d", disp_w, disp_h, r,
            c_scale && c_op && c_flags && c_fogcol ? "ready" : "MISSING CONSTANTS", a_pos, a_col, a_spec, a_uv, u_tex);
@@ -526,6 +626,7 @@ void gfx_target(uint32_t w, uint32_t h, float sc, float ox, float oy) {
     } else {
         tw = disp_w; th = disp_h; t_pitch = pitch; t_off = rt_off; t_depth = depth_off; t_mem = rt_mem;
         if (aa_mode) { t_pitch = aa_pitch; t_off = aa_off; t_depth = aa_depth; }
+        else if (tl_off) { t_pitch = tl_pitch; t_off = tl_off; t_depth = tl_depth; }
         small = 0;
     }
     aa_on = !small && aa_mode;
@@ -664,6 +765,60 @@ void gfx_vertex_touch(GfxVertex *v, uint32_t n) {
 }
 static uint32_t ups;
 
+/* everything a draw needs but its texture; bind_texture comes after it (cur.valid is set there for it) */
+static void apply_state(const GfxState *s, const float *op, float k) {
+    if (!cur.valid) cur.tex_modes = 0, cur.tex = -1;   /* bind_texture then sends everything */
+    int prog = !fp_lean || op[0] != 1.0f || op[1] != 0 || op[2] != 0 ? 0 : s->fog || s->specular ? 1 : fp_lean == 2 ? 3 : 2;
+    if (!cur.valid) rsxLoadVertexProgram(ctx, vp, vp_ucode);
+    if (!cur.valid || cur.prog != prog) { rsxLoadFragmentProgramLocation(ctx, fps[prog], fps_off[prog], GCM_LOCATION_RSX); cur.prog = prog; }
+    set_const(c_scale, cur.scale, 2.0f / (float)tw, 2.0f / (float)th, k, 0);
+    if (!cur.valid || cur.blend != s->blend) rsxSetBlendEnable(ctx, s->blend ? GCM_TRUE : GCM_FALSE);
+    if (!cur.valid || cur.bfn != s->blend_fn) {
+        static const u16 SRC[4] = {GCM_SRC_ALPHA, GCM_SRC_ALPHA, GCM_ZERO, GCM_DST_COLOR};
+        static const u16 DST[4] = {GCM_ONE_MINUS_SRC_ALPHA, GCM_ONE, GCM_ONE_MINUS_SRC_ALPHA, GCM_ZERO};
+        rsxSetBlendFunc(ctx, SRC[s->blend_fn & 3], DST[s->blend_fn & 3], SRC[s->blend_fn & 3], DST[s->blend_fn & 3]);
+        cur.bfn = s->blend_fn;
+    }
+    if (!cur.valid || cur.atest != s->alpha_test || cur.afunc != s->alpha_func || cur.aref != s->alpha_ref) {
+        rsxSetAlphaTestEnable(ctx, s->alpha_test ? GCM_TRUE : GCM_FALSE);
+        rsxSetAlphaFunc(ctx, GCM_NEVER + (s->alpha_func & 7u), s->alpha_ref);
+    }
+    {
+        int dwrite = s->depth_write && !gfx_light_pass(s);      /* gfx.h */
+        if (!cur.valid || cur.dtest != s->depth_test || cur.dwrite != dwrite || cur.dfunc != s->depth_func) {
+            rsxSetDepthTestEnable(ctx, s->depth_test ? GCM_TRUE : GCM_FALSE);
+            rsxSetDepthFunc(ctx, GCM_NEVER + (s->depth_func & 7u));
+            rsxSetDepthWriteEnable(ctx, s->depth_test && dwrite ? GCM_TRUE : GCM_FALSE);
+        }
+    }
+    {   /* the game's lights on surfaces: a depth offset towards the viewer (gfx.h) */
+        int light = gfx_light_pass(s);
+        if (!cur.valid || cur.light != light) {
+            rsxSetPolygonOffsetFillEnable(ctx, light ? GCM_TRUE : GCM_FALSE);
+            if (light) rsxSetPolygonOffset(ctx, -(f32)GFX_LIGHT_DEPTH_SLOPE, -(f32)GFX_LIGHT_DEPTH_OFFSET);
+            cur.light = light;
+        }
+    }
+    set_const(c_op, cur.op, op[0], op[1], op[2], op[3]);
+    set_const(c_flags, cur.flags, s->specular ? 1.0f : 0.0f, s->fog ? 1.0f : 0.0f, 0, 0);
+    set_const(c_fogcol, cur.fog, ((s->fog_color >> 16) & 255) / 255.0f, ((s->fog_color >> 8) & 255) / 255.0f, (s->fog_color & 255) / 255.0f, 1);
+    cur.blend = s->blend; cur.atest = s->alpha_test; cur.afunc = s->alpha_func; cur.aref = s->alpha_ref;
+    cur.dtest = s->depth_test; cur.dwrite = s->depth_write && !gfx_light_pass(s); cur.dfunc = s->depth_func;
+    cur.valid = 1;
+
+    /* The attributes are bound once at the ring's start and each draw names its first vertex (the
+     * ring keeps vertices on 32-byte steps; the start field has 24 bits, the ring 0.7 M vertices):
+     * rebinding the four per draw was most of a draw's commands. The vertex cache is still
+     * invalidated per draw, since the ring's lines are rewritten. */
+    if (cur.attr_off != ring_off) {
+        rsxBindVertexArrayAttrib(ctx, (u8)a_pos, 0, ring_off, sizeof(GfxVertex), 4, GCM_VERTEX_DATA_TYPE_F32, GCM_LOCATION_CELL);
+        rsxBindVertexArrayAttrib(ctx, (u8)a_col, 0, ring_off + 16, sizeof(GfxVertex), 4, GCM_VERTEX_DATA_TYPE_U8, GCM_LOCATION_CELL);
+        rsxBindVertexArrayAttrib(ctx, (u8)a_spec, 0, ring_off + 20, sizeof(GfxVertex), 4, GCM_VERTEX_DATA_TYPE_U8, GCM_LOCATION_CELL);
+        rsxBindVertexArrayAttrib(ctx, (u8)a_uv, 0, ring_off + 24, sizeof(GfxVertex), 2, GCM_VERTEX_DATA_TYPE_F32, GCM_LOCATION_CELL);
+        cur.attr_off = ring_off;
+    }
+}
+
 void gfx_draw(const GfxState *s, int prim, const GfxVertex *v, uint32_t n) {
     uint64_t p0 = tb_now();
     static const float OPS[5][4] = {{1, 0, 0, 0}, {0, 1, 0, 0}, {0, 0, 1, 0}, {2, 0, 0, 0}, {4, 0, 0, 0}};   /* gfx_fp.cg */
@@ -722,63 +877,162 @@ void gfx_draw(const GfxState *s, int prim, const GfxVertex *v, uint32_t n) {
     copy_us += tb_now() - p0;
     verts += n;
 
-    if (!cur.valid) {
-        rsxLoadVertexProgram(ctx, vp, vp_ucode);
-        rsxLoadFragmentProgramLocation(ctx, fp, fp_off, GCM_LOCATION_RSX);
-    }
-    set_const(c_scale, cur.scale, 2.0f / (float)tw, 2.0f / (float)th, rhw_k, 0);
-    if (!cur.valid || cur.blend != s->blend) rsxSetBlendEnable(ctx, s->blend ? GCM_TRUE : GCM_FALSE);
-    if (!cur.valid || cur.bfn != s->blend_fn) {
-        static const u16 SRC[4] = {GCM_SRC_ALPHA, GCM_SRC_ALPHA, GCM_ZERO, GCM_DST_COLOR};
-        static const u16 DST[4] = {GCM_ONE_MINUS_SRC_ALPHA, GCM_ONE, GCM_ONE_MINUS_SRC_ALPHA, GCM_ZERO};
-        rsxSetBlendFunc(ctx, SRC[s->blend_fn & 3], DST[s->blend_fn & 3], SRC[s->blend_fn & 3], DST[s->blend_fn & 3]);
-        cur.bfn = s->blend_fn;
-    }
-    if (!cur.valid || cur.atest != s->alpha_test || cur.afunc != s->alpha_func || cur.aref != s->alpha_ref) {
-        rsxSetAlphaTestEnable(ctx, s->alpha_test ? GCM_TRUE : GCM_FALSE);
-        rsxSetAlphaFunc(ctx, GCM_NEVER + (s->alpha_func & 7u), s->alpha_ref);
-    }
-    {
-        int dwrite = s->depth_write && !gfx_light_pass(s);      /* gfx.h */
-        if (!cur.valid || cur.dtest != s->depth_test || cur.dwrite != dwrite || cur.dfunc != s->depth_func) {
-            rsxSetDepthTestEnable(ctx, s->depth_test ? GCM_TRUE : GCM_FALSE);
-            rsxSetDepthFunc(ctx, GCM_NEVER + (s->depth_func & 7u));
-            rsxSetDepthWriteEnable(ctx, s->depth_test && dwrite ? GCM_TRUE : GCM_FALSE);
-        }
-    }
-    {   /* the game's lights on surfaces: a depth offset towards the viewer (gfx.h) */
-        int light = gfx_light_pass(s);
-        if (!cur.valid || cur.light != light) {
-            rsxSetPolygonOffsetFillEnable(ctx, light ? GCM_TRUE : GCM_FALSE);
-            if (light) rsxSetPolygonOffset(ctx, -(f32)GFX_LIGHT_DEPTH_SLOPE, -(f32)GFX_LIGHT_DEPTH_OFFSET);
-            cur.light = light;
-        }
-    }
+    apply_state(s, op, rhw_k);
     bind_texture(s, id);
-    set_const(c_op, cur.op, op[0], op[1], op[2], op[3]);
-    set_const(c_flags, cur.flags, s->specular ? 1.0f : 0.0f, s->fog ? 1.0f : 0.0f, 0, 0);
-    set_const(c_fogcol, cur.fog, ((s->fog_color >> 16) & 255) / 255.0f, ((s->fog_color >> 8) & 255) / 255.0f, (s->fog_color & 255) / 255.0f, 1);
-    cur.blend = s->blend; cur.atest = s->alpha_test; cur.afunc = s->alpha_func; cur.aref = s->alpha_ref;
-    cur.dtest = s->depth_test; cur.dwrite = s->depth_write && !gfx_light_pass(s); cur.dfunc = s->depth_func;
-    cur.valid = 1;
-
-    /* The attributes are bound once at the ring's start and each draw names its first vertex (the
-     * ring keeps vertices on 32-byte steps; the start field has 24 bits, the ring 0.7 M vertices):
-     * rebinding the four per draw was most of a draw's commands. The vertex cache is still
-     * invalidated per draw, since the ring's lines are rewritten. */
-    if (cur.attr_off != ring_off) {
-        rsxBindVertexArrayAttrib(ctx, (u8)a_pos, 0, ring_off, sizeof(GfxVertex), 4, GCM_VERTEX_DATA_TYPE_F32, GCM_LOCATION_CELL);
-        rsxBindVertexArrayAttrib(ctx, (u8)a_col, 0, ring_off + 16, sizeof(GfxVertex), 4, GCM_VERTEX_DATA_TYPE_U8, GCM_LOCATION_CELL);
-        rsxBindVertexArrayAttrib(ctx, (u8)a_spec, 0, ring_off + 20, sizeof(GfxVertex), 4, GCM_VERTEX_DATA_TYPE_U8, GCM_LOCATION_CELL);
-        rsxBindVertexArrayAttrib(ctx, (u8)a_uv, 0, ring_off + 24, sizeof(GfxVertex), 2, GCM_VERTEX_DATA_TYPE_F32, GCM_LOCATION_CELL);
-        cur.attr_off = ring_off;
-    }
     rsxInvalidateVertexCache(ctx);
     rsxDrawVertexArray(ctx, prim == GFX_TRIS ? GCM_TYPE_TRIANGLES : prim == GFX_LINES ? GCM_TYPE_LINES : GCM_TYPE_POINTS,
                        (off - ring_off) / (u32)sizeof(GfxVertex), n);
     pending = 1;
     draws++;
     { uint64_t d = tb_now() - p0; draw_us += d; draw_tb_total += d; }
+}
+
+/* ---- polygon runs drawn by the SPUs (spu/run_ps3.h) --------------------------------- */
+extern int ps3_run_on;
+void ps3_run_sync(void);
+void ps3_run_submit(const RunJob *j);
+void ps3_run_stats(void);
+void thrash_run_stats(void);
+#define RUN_TMPLS 8u
+static RunTmpl run_tmpl[RUN_TMPLS] __attribute__((aligned(128)));
+static struct { u32 key, w, h, gen, used; } run_key[RUN_TMPLS];
+/* every texture's commands, once per filter and address mode: the game changes the address mode many times a
+ * frame (0x46afa0's flag 0x40), and one table made again each time cost over 10 ms a frame */
+#define RUN_TABLES 4u
+static struct { RunTex *t; u32 key, epoch, gen, used; } run_tab[RUN_TABLES];
+static RunTex *run_tex;                 /* the table being made */
+static u32 run_tex_gen, tex_epoch, run_gen, run_clock, rcmd_pos, run_builds;
+static gcmContextData run_ctx, *run_real;
+static u32 run_buf[512];
+static void rec_begin(void) {           /* the library's commands go to run_buf until rec_end */
+    run_real = ctx;
+    run_ctx = *ctx;
+    run_ctx.begin = run_ctx.current = run_buf; run_ctx.end = run_buf + 512;
+    ctx = &run_ctx;
+}
+static int rec_end(RunCmd *c) {
+    u32 n = (u32)(run_ctx.current - run_buf);
+    ctx = run_real;
+    if (!n || n > 31u) { c->n = 0; return 0; }
+    c->n = n;
+    memcpy(c->w, run_buf, n * 4u);
+    return 1;
+}
+/* the one word in which two recordings of the same commands differ, or ~0 */
+static u32 rec_diff(const RunCmd *a, const RunCmd *b) {
+    u32 i, at = ~0u;
+    if (a->n != b->n) return ~0u;
+    for (i = 0; i < a->n; i++) if (a->w[i] != b->w[i]) { if (at != ~0u) return ~0u; at = i; }
+    return at;
+}
+static int run_template(RunTmpl *t, const GfxState *s) {
+    RunCmd b;
+    u32 i;
+    int ok = 1;
+    f32 v[4] = {2.0f / (float)tw, 2.0f / (float)th, 1.0f, 0};
+    for (i = 0; i < 2; i++) {           /* as apply_state for this blend function */
+        int light = s->blend && i == GFX_BLEND_ADD && s->depth_test;
+        u16 d = i ? GCM_ONE : GCM_ONE_MINUS_SRC_ALPHA;
+        rec_begin();
+        rsxSetBlendFunc(ctx, GCM_SRC_ALPHA, d, GCM_SRC_ALPHA, d);
+        rsxSetDepthWriteEnable(ctx, s->depth_test && s->depth_write && !light ? GCM_TRUE : GCM_FALSE);
+        rsxSetPolygonOffsetFillEnable(ctx, light ? GCM_TRUE : GCM_FALSE);
+        if (light) rsxSetPolygonOffset(ctx, -(f32)GFX_LIGHT_DEPTH_SLOPE, -(f32)GFX_LIGHT_DEPTH_OFFSET);
+        ok &= rec_end(&t->blend[i]);
+    }
+    for (i = 0; i < 2; i++) {
+        f32 f[4] = {s->specular ? 1.0f : 0.0f, i ? 1.0f : 0.0f, 0, 0};
+        rec_begin(); rsxSetVertexProgramParameter(ctx, vp, c_flags, f); ok &= rec_end(&t->fog[i]);
+    }
+    rec_begin(); rsxSetVertexProgramParameter(ctx, vp, c_scale, v); ok &= rec_end(&t->scale);
+    v[2] = 0.5f;
+    rec_begin(); rsxSetVertexProgramParameter(ctx, vp, c_scale, v); ok &= rec_end(&b);
+    t->scale_at = rec_diff(&t->scale, &b);
+    rec_begin(); rsxInvalidateVertexCache(ctx); rsxDrawVertexArray(ctx, GCM_TYPE_TRIANGLES, 0, 255); ok &= rec_end(&t->draw);
+    rec_begin(); rsxInvalidateVertexCache(ctx); rsxDrawVertexArray(ctx, GCM_TYPE_TRIANGLES, 1, 255); ok &= rec_end(&b);
+    t->draw_at = rec_diff(&t->draw, &b);
+    if (!ok || t->scale_at == ~0u || t->draw_at == ~0u || t->scale.w[t->scale_at] != 0x3f800000u ||
+        t->draw.w[t->draw_at] != 254u << 24 || b.w[t->draw_at] != (254u << 24 | 1u)) {
+        rt_log("spu runs: the library's commands are not as expected (scale %d, draw %d, word %08x): off", (int)t->scale_at, (int)t->draw_at,
+               t->draw_at != ~0u ? t->draw.w[t->draw_at] : 0);
+        return 0;
+    }
+    return 1;
+}
+static int run_textures(const GfxState *s, const int *ids, u32 nids) {
+    GfxState st = *s;
+    u32 i, bad = 0;
+    ps3_run_sync();                     /* the SPUs may still read the old ones */
+    for (i = 0; i <= nids; i++) {
+        int g = i ? ids[i] : 0, id = g > 0 && g < MAX_TEX && tex[g].mem ? g : 0, k;
+        for (k = 0; k < 2; k++) {
+            __typeof__(cur) keep = cur;
+            st.address = k ? GFX_ADDR_CLAMP : s->address;
+            cur.valid = 0;
+            rec_begin(); bind_texture(&st, id); bad += !rec_end(k ? &run_tex[i].clamp : &run_tex[i].wrap);
+            cur = keep;
+        }
+    }
+    run_tex_gen++; run_builds++;
+    if (bad) rt_log("spu runs: %u texture commands too long: off", bad);
+    return !bad;
+}
+static u32 run_tab_key(const GfxState *s) { return 1u | (s->linear != 0) << 1 | (u32)s->address << 2; }
+static int run_tab_find(const GfxState *s) {
+    u32 i, k = run_tab_key(s);
+    for (i = 0; i < RUN_TABLES; i++) if (run_tab[i].key == k && run_tab[i].epoch == tex_epoch) return (int)i;
+    return -1;
+}
+/* gfx_run will need the texture list (ids) */
+int gfx_run_wants_ids(const GfxState *s) { return run_tab_find(s) < 0; }
+/* A run's job: its rooms, its templates and the call in the command buffer. 0: not possible. */
+int gfx_run(const GfxState *s, RunJob *j, const int *ids, u32 nids) {
+    static const float op[4] = {1, 0, 0, 0};
+    static int flush_each = -1;
+    u32 vbytes = (j->n * (j->kind == RUN_CARS ? RUN_CAR_VMAX : RUN_VMAX) * (u32)sizeof(GfxVertex) + 127u) & ~127u;
+    u32 cwords = (64u + j->n * (j->kind == RUN_CARS ? RUN_CAR_CWORDS : RUN_CWORDS) + 31u) & ~31u;
+    u32 key = 1u | (s->specular != 0) << 1 | (s->blend != 0) << 2 | (s->depth_test != 0) << 3 | (s->depth_write != 0) << 4;
+    int tab;
+    u32 i, best = 0, pos = (ring_pos + 127u) & ~127u, half = ring_base ? RCMD_HALF : 0, off, *seg;
+    if (pos + vbytes > HALF || rcmd_pos + cwords * 4u > RCMD_HALF || nids > RUN_TEXTURES) return 0;
+    for (i = 0; i < RUN_TMPLS; i++) {
+        if (run_key[i].key == key && run_key[i].w == tw && run_key[i].h == th) break;
+        if (run_key[i].used < run_key[best].used) best = i;
+    }
+    if (i == RUN_TMPLS) {
+        ps3_run_sync();
+        i = best;
+        if (!run_template(&run_tmpl[i], s)) { ps3_run_on = 0; return 0; }
+        run_key[i].key = key; run_key[i].w = tw; run_key[i].h = th; run_key[i].gen = ++run_gen;
+    }
+    run_key[i].used = ++run_clock;
+    if ((tab = run_tab_find(s)) < 0) {
+        u32 k;
+        for (tab = 0, k = 1; k < RUN_TABLES; k++) if (run_tab[k].used < run_tab[tab].used) tab = (int)k;
+        if (!run_tab[tab].t) run_tab[tab].t = (RunTex *)memalign(128, (RUN_TEXTURES + 1u) * sizeof(RunTex));
+        if (!(run_tex = run_tab[tab].t)) { rt_log("spu runs: no memory for texture commands: off"); ps3_run_on = 0; return 0; }
+        if (!run_textures(s, ids, nids)) { ps3_run_on = 0; return 0; }
+        run_tab[tab].key = run_tab_key(s); run_tab[tab].epoch = tex_epoch; run_tab[tab].gen = run_tex_gen;
+    }
+    run_tab[tab].used = run_clock;
+    apply_state(s, op, 1.0f);
+    seg = (u32 *)(host_mem + HOST_SIZE - DEFER_SIZE - 2u * RCMD_HALF + half + rcmd_pos);
+    rsxAddressToOffset(seg, &off);
+    seg[0] = RUN_JUMP | off;            /* the gate: the RSX waits here until the SPU has written the rest */
+    j->cmd_ea = (uint64_t)(uintptr_t)seg; j->cmd_max = cwords;
+    j->vert_ea = (uint64_t)(uintptr_t)(ring + ring_base + pos); j->vert_first = (ring_base + pos) / (u32)sizeof(GfxVertex); j->vert_max = vbytes / (u32)sizeof(GfxVertex);
+    j->tmpl_ea = (uint64_t)(uintptr_t)&run_tmpl[i]; j->tmpl_gen = run_key[i].gen;
+    j->tex_ea = (uint64_t)(uintptr_t)run_tab[tab].t; j->tex_gen = run_tab[tab].gen;
+    ring_pos = pos + vbytes; rcmd_pos += cwords * 4u;
+    ps3_run_submit(j);
+    rsxSetCallCommand(ctx, off);
+    /* what the segment changed is sent again by the next draw */
+    cur.scale[0] = cur.flags[0] = __builtin_nanf("");
+    cur.bfn = cur.dwrite = cur.light = cur.tex = cur.linear = cur.aniso = cur.addr = -1;
+    pending = 1; draws++;
+    if (flush_each < 0) flush_each = rt_cfg_int("spu_runs_flush", 1);
+    if (flush_each) rsxFlushBuffer(ctx);        /* the RSX starts on the frame while the game goes on */
+    return 1;
 }
 
 /* Debug read-back: when USER/shot exists, the frame on screen is saved as USER/shot.bmp (24-bit,
@@ -899,8 +1153,13 @@ void gfx_present(int vsync) {
     }
     rt_det_frame();                     /* deterministic mode (USER/det): the frame's line in the log */
     if (thrash_vjob) thrash_vertex_sync();   /* the frame's vertices written before the flush */
+    if (ps3_run_on) ps3_run_sync();     /* the game reuses the runs' records after the flip */
     if (stop_req) park();
     maybe_shot();
+#ifdef NFS4_PGO_GEN
+    {   void ps3_pgo_dump(void);        /* pgo_ps3.c: the instrumented build's profile */
+        if (rt_race_frame() == 2400) ps3_pgo_dump(); }
+#endif
     u32 half = ring_base ? 1 : 0;
     (void)vsync;
     /* the RSX copies the frame into the back buffer, flips at vsync and waits for the flip before
@@ -908,12 +1167,13 @@ void gfx_present(int vsync) {
      * frame's ring half as read. The PPU goes on with the next frame in the other half, once the
      * RSX has finished the frame before this one. */
     ts_stamp(ts_index(frames, 1));      /* the frame's draws are done */
+    if (rsx_ahead && frames) gcmSetWaitFlip(ctx);     /* the buffer the copy goes to is off the screen */
     if (small) present_scaled(cur_fb);
     else if (aa_on) scale_rows(GCM_TRANSFER_LOCAL_TO_LOCAL, aa_off, aa_pitch, aa_sx, aa_sy, color_off[cur_fb], pitch, 1, 1, disp_w, 0, disp_h);
-    else copy_rows(GCM_TRANSFER_LOCAL_TO_LOCAL, color_off[cur_fb], rt_off, 0, disp_h);
+    else copy_rows(GCM_TRANSFER_LOCAL_TO_LOCAL, color_off[cur_fb], t_off, 0, disp_h);
     gcmSetFlip(ctx, cur_fb);
-    gcmSetWaitFlip(ctx);
-    ts_stamp(ts_index(frames, 2));      /* the frame is on screen */
+    if (!rsx_ahead) gcmSetWaitFlip(ctx);
+    ts_stamp(ts_index(frames, 2));      /* the frame is on screen (rsx_ahead: queued for it) */
     set_surface();
     scissor(sx0, sy0, sx1, sy1);
     fence[half] = label_val++;
@@ -922,7 +1182,7 @@ void gfx_present(int vsync) {
     ts_handover[frames % TS_RING] = sysGetSystemTime() * 1000ull;
     rsxFlushBuffer(ctx);
     half ^= 1;
-    if (fence[half]) { uint64_t w0 = plat_ticks_us(); wait_fence(fence[half]); w_us = plat_ticks_us() - w0; }
+    if (fence[half]) { uint64_t w0 = plat_ticks_us(); wait_fence(fence[half]); if (rsx_ahead == 1) wait_flips(frames); w_us = plat_ticks_us() - w0; }
     if (frames >= 2) {                  /* the frame before this one has passed its fence: its stamps are in */
         uint32_t f = frames - 1u;
         uint64_t s0 = gcmGetTimeStamp(ts_index(f, 0)), s1 = gcmGetTimeStamp(ts_index(f, 1)), s2 = gcmGetTimeStamp(ts_index(f, 2));
@@ -942,10 +1202,11 @@ void gfx_present(int vsync) {
         } else ts_bad++;
     }
     ring_base = half * HALF;
-    ring_pos = 0;
+    ring_pos = 0; rcmd_pos = 0;
     cur_fb ^= 1;
     present_ms += plat_ticks_ms() - t0;
     if (++frames % 100 == 0) {
+        if (ps3_run_on) { ps3_run_stats(); thrash_run_stats(); if (run_builds) rt_log("spu runs: texture commands made %u times", run_builds); run_builds = 0; }
         uint32_t now = plat_ticks_ms();
         rt_log("gfx: %u frames presented, %u draws; last 100 in %u ms, %u ms presenting, %u ms drawing (%u copying %u vertices), %u uploads %u ms", frames, draws,
                now - frames_t0, present_ms, (unsigned)(draw_us / (sysGetTimebaseFrequency() / 1000u)), (unsigned)(copy_us / (sysGetTimebaseFrequency() / 1000u)), (unsigned)verts, ups, (unsigned)(up_us / 1000));
@@ -979,6 +1240,8 @@ static u32 level_offset(const Tex *t, u32 level) {
 }
 
 int gfx_tex_new(uint32_t w, uint32_t h, uint32_t levels) {
+    if (ps3_run_on) ps3_run_sync();     /* the runs read the driver's texture blocks */
+    tex_epoch++;
     int i;
     u32 n = (levels & GFX_TEX_AUTOMIP) && !(w & (w - 1)) && !(h & (h - 1)) ? levels & 0xFFu : 1;
     if (n > 13) n = 13;
@@ -1027,6 +1290,8 @@ void gfx_tex_upload(int id, uint32_t level, uint32_t w, uint32_t h, const uint32
 }
 
 void gfx_tex_free(int id) {
+    if (ps3_run_on) ps3_run_sync();     /* the runs read the driver's texture blocks */
+    tex_epoch++;
     if (id <= 0 || id >= MAX_TEX || !tex[id].mem) return;
     if (pending) wait_label();
     rsxFree(tex[id].mem);
@@ -1036,7 +1301,7 @@ void gfx_tex_free(int id) {
 
 /* ---- frame locks ------------------------------------------------------------------ */
 void gfx_read_rows(uint32_t *argb, uint32_t y0, uint32_t y1) {
-    uint32_t y, p = aa_on ? pitch : t_pitch;
+    uint32_t y, p = img_pitch();
     if (y1 > th) y1 = th;
     if (y0 >= y1) return;
     if (aa_on) {                        /* the samples averaged into the plain target, then copied out */
@@ -1049,6 +1314,41 @@ void gfx_read_rows(uint32_t *argb, uint32_t y0, uint32_t y1) {
     for (y = y0; y < y1; y++) memcpy(argb + (y - y0) * tw, (uint8_t *)img + y * p, tw * 4);
 }
 void gfx_read(uint32_t *argb) { gfx_read_rows(argb, 0, th); }
+
+/* A 2x2 read that does not wait (thrash.c thrash_defer): the RSX copies the pixels to a place of their own
+ * after the draws queued so far and then writes the label; defer_wait waits only if that has not happened
+ * by the time the game needs them. */
+static u32 defer_label;
+static int defer_read(uint32_t x, uint32_t y) {
+    u32 off;
+    if (x + 2 > tw || y + 2 > th) return 0;
+    rsxAddressToOffset(host_mem + HOST_SIZE - DEFER_SIZE, &off);
+    if (aa_on) scale_rows(GCM_TRANSFER_LOCAL_TO_LOCAL, aa_off, aa_pitch, aa_sx, aa_sy, rt_off, pitch, 1, 1, tw, y, y + 2);
+    rsxSetTransferImage(ctx, GCM_TRANSFER_LOCAL_TO_MAIN, off, 64, 0, 0, aa_on ? rt_off : t_off, aa_on ? pitch : t_pitch, x, y, 2, 2, 4);
+    set_surface();
+    scissor(sx0, sy0, sx1, sy1);
+    defer_label = label_val++;
+    rsxSetWriteBackendLabel(ctx, 253, defer_label);
+    return 1;                           /* the present that follows hands the commands over */
+}
+static const uint32_t *defer_wait(void) {
+    static uint32_t px[4];
+    const vu32 *s = (const vu32 *)(host_mem + HOST_SIZE - DEFER_SIZE), *l = (const vu32 *)gcmGetLabelAddress(253);
+    if ((s32)(*l - defer_label) < 0) {
+        if (thrash_vjob) thrash_vertex_sync();
+        rsxFlushBuffer(ctx);
+        while ((s32)(*l - defer_label) < 0) usleep(30);
+    }
+    __sync_synchronize();
+    px[0] = s[0]; px[1] = s[1]; px[2] = s[16]; px[3] = s[17];
+    return px;
+}
+void gfx_defer_setup(void) {
+    extern int (*gfx_defer_read)(uint32_t, uint32_t);
+    extern const uint32_t *(*gfx_defer_wait)(void);
+    *(vu32 *)gcmGetLabelAddress(253) = 0;
+    gfx_defer_read = defer_read; gfx_defer_wait = defer_wait;
+}
 
 void gfx_write_rows(const uint32_t *argb, uint32_t y0, uint32_t y1) {
     uint32_t y;
@@ -1063,7 +1363,7 @@ void gfx_write_rows(const uint32_t *argb, uint32_t y0, uint32_t y1) {
         pending = 1;
         return;
     }
-    for (y = y0; y < y1; y++) memcpy((uint8_t *)img + y * t_pitch, argb + (y - y0) * tw, tw * 4);
+    for (y = y0; y < y1; y++) memcpy((uint8_t *)img + y * img_pitch(), argb + (y - y0) * tw, tw * 4);
     copy_rows(GCM_TRANSFER_MAIN_TO_LOCAL, t_off, img_off, y0, y1 - y0);
     pending = 1;
 }

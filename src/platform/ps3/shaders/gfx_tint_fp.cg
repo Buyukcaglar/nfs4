@@ -1,0 +1,6 @@
+/* gfx_plain_fp.cg with the colour from the RSX's colour input instead of two texture coordinates: nothing to put
+   together, so only the texture read and one multiplication are left. gfx_ps3.c chooses (fp_lean=2). */
+float4 main(float2 uv : TEXCOORD0, float4 col : COLOR0, uniform sampler2D tex : TEXUNIT0) : COLOR
+{
+    return saturate(tex2D(tex, uv) * col);
+}

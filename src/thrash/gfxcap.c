@@ -8,7 +8,10 @@
  * A change that leaves guest memory alone but reorders, drops or alters draws shows here.
  *
  * NFS4_CMDLOG=<file> writes one line per command of the frames NFS4_CMDLOG_FRAMES=a-b (default 1-3):
- * frame, sequence number, kind, sizes and the running hash, to find where two streams part. */
+ * frame, sequence number, kind, sizes and the running hash, to find where two streams part.
+ *
+ * NFS4_CMD_VISIBLE=1 leaves out what cannot show: texture coordinates of untextured draws, the highlight
+ * colour with highlights off, the fog factor with fog off (the game leaves stale memory there). */
 #define GFX_CAPTURE_IMPL
 #include <stdio.h>
 #include <stdlib.h>
@@ -68,11 +71,22 @@ void gfxcap_clear(int x0, int y0, int x1, int y1, uint32_t color, int clear_colo
 }
 void gfxcap_draw(const GfxState *s, int prim, const GfxVertex *v, uint32_t n) {
     uint8_t st[16];
+    static int visible = -1;
     mix32('D'); mix32((uint32_t)s->tex);
     st[0] = s->blend; st[1] = s->blend_fn; st[2] = s->alpha_test; st[3] = s->alpha_func; st[4] = s->alpha_ref;
     st[5] = s->depth_test; st[6] = s->depth_write; st[7] = s->depth_func; st[8] = s->linear; st[9] = s->mip; st[10] = s->address;
     st[11] = s->fog; st[12] = s->specular; st[13] = s->texop; st[14] = st[15] = 0;
     mix(st, sizeof st); mix32(s->fog_color); mix32((uint32_t)prim); mix32(n);
+    if (visible < 0) visible = getenv("NFS4_CMD_VISIBLE") != NULL;
+    if (visible) {                      /* without the fields this state's shader does not use */
+        uint32_t i, m = (s->specular ? 0xFFFFFFu : 0) | (s->fog ? 0xFF000000u : 0);
+        for (i = 0; i < n; i++) {
+            GfxVertex q = v[i];
+            q.spec &= m;
+            if (!s->tex) q.u = q.v = 0;
+            mix(&q, sizeof q);
+        }
+    } else
     mix(v, (size_t)n * sizeof *v);      /* GfxVertex has no padding: eight 4-byte fields */
     cmd("draw", (uint32_t)s->tex, n);
     gfx_draw(s, prim, v, n);

@@ -25,6 +25,28 @@
       "{input:game}"
     ]
   },
+  "settings": [
+    {
+      "id": "display",
+      "label": "Display",
+      "help": "How the game starts. Alt+Enter switches while playing.",
+      "in": "args",
+      "choices": [
+        {
+          "label": "Window",
+          "args": [
+            "--windowed"
+          ]
+        },
+        {
+          "label": "Full screen",
+          "args": [
+            "--fullscreen"
+          ]
+        }
+      ]
+    }
+  ],
   "saves": [
     "{install}/USER/savedata",
     "{install}/USER/online.txt"

@@ -1,7 +1,7 @@
-Need for Speed: High Stakes - native PS Vita port, v1.0.1
+Need for Speed: High Stakes - native PS Vita port, v1.0.2
 https://github.com/Buyukcaglar/nfs4
 
-NFS4-v1.0.1-PSVita-nodata.vpk is the program only. It is made from a translation of the game's own
+NFS4-v1.0.2-PSVita-nodata.vpk is the program only. It is made from a translation of the game's own
 program and contains none of the game's data: you need your own copy of Need for Speed: High Stakes
 (or Road Challenge) on a PC disc and the free Modern Patch v0.1.0 by VEG (https://veg.by).
 
@@ -30,6 +30,7 @@ NEEDS: a PS Vita or PlayStation TV with HENkaku/Enso and VitaShell, about 550 MB
      circle  camera               L  reset car       rear touch, left half  horn
      D-pad down / up  spike strip / lights
      Select  look behind          Start  pause
+     In the replay after a race, triangle hides or shows the results.
    In the menus: D-pad to move, cross to choose, circle to go back. The game's Controllers menu
    changes the race controls. Player names are typed with the system keyboard.
 

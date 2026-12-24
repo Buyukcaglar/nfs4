@@ -336,6 +336,19 @@ static int fmt_index_of(Dev *d, int obj) {
     return -1;
 }
 
+/* The replay after a race shows the results over the picture. The game hides and shows them by a mouse click on the
+ * panel's (-) / (+) button only, which a pad cannot reach (#1): triangle, or H, does what that click does, under the
+ * conditions 0x51ec70 has for it. */
+static void replay_panel(uint32_t buttons, const uint8_t *keys) {
+    static int last = 1;
+    int now = ((buttons >> PAD_TRIANGLE) & 1) || keys[0x23];
+    if (now && !last && rt_race_display && !LD32(PANEL_BLOCKED) && LD32(PANEL_MODE) == 2 && LD32(PANEL_READY)) {
+        int32_t v = (int32_t)LD32(PANEL_SLIDE);
+        ST32(PANEL_SLIDE, (uint32_t)(v ? -v : -1));
+        rt_log("replay: results %s", v < 0 ? "shown" : "hidden");
+    }
+    last = now;
+}
 /* Host key transitions to the game window as WM_KEYDOWN / WM_KEYUP, which is what the front end
  * and the movie player listen to. The pad also drives the menus that way: D-pad = arrows,
  * cross = Enter, circle and start = Esc. These are window messages only, not DirectInput keys, so
@@ -354,6 +367,7 @@ static void pump_key_msgs(void) {
     while (input_key_msg(&dik, &down)) win_post_key(dik, down);
     input_poll(keys, &pad);
     ext_buttons(&pad);
+    replay_panel(pad.buttons, keys);
     if (pad.buttons != last) {
         for (i = 0; i < sizeof map / sizeof map[0]; i++) {
             uint32_t b = 1u << map[i].button;

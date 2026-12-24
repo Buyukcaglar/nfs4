@@ -1,6 +1,6 @@
 """Makes the release files of a version: no game data in any of them.
 
-usage: python -I tools/release.py [--version 1.0.1] [--no-build]
+usage: python -I tools/release.py [--version 1.0.2] [--no-build]
 
   NFS4-v<ver>-Windows-x64.zip          NFS4/ nfs4.exe + its DLLs, README.txt, LICENSE.txt, THIRD_PARTY_NOTICES.md,
                                        LICENSES/, recomplauncher.json, import_disc.py
@@ -126,7 +126,7 @@ def game_file(name):
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument('--version', default='1.0.1')
+    ap.add_argument('--version', default='1.0.2')
     ap.add_argument('--no-build', action='store_true', help='package the builds that are there')
     a = ap.parse_args()
     out = os.path.join(WORK, 'release', 'v' + a.version)

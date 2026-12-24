@@ -190,6 +190,20 @@ uint32_t gfx_rhw_hint;
 static VJob *vj;                        /* the open job, or NULL */
 static uint8_t *vj_next;                /* where its next room has to start */
 static uint32_t vj_tgen;                /* fog table generation */
+#define PR_LD32(a) LD32(a)
+#ifndef __PPU__
+#define PR_SHINE_DONE(node, w) ST8((node) + 7u, (w) >> 24 & 0xbfu)
+#include "polyrun.h"
+#else
+#include "ps3/spu/run_ps3.h"    /* polygon runs on the SPUs */
+extern int ps3_run_on;
+int ps3_run_start(void);
+void ps3_run_sync(void);
+RunJob *ps3_run_get(void);
+uint32_t ps3_run_ticks(void);
+int gfx_run(const GfxState *s, RunJob *j, const int *ids, uint32_t nids);
+int gfx_run_wants_ids(const GfxState *s);
+#endif
 static uint32_t vj_mx;                  /* the open batch's largest positive finite rhw word */
 static int vj_batch;                    /* the open batch came through jobs */
 static int vj_chk;                      /* R was taken again since the open job began */
@@ -199,6 +213,9 @@ static void vj_close(void) {
 }
 /* every job finished: before anything reads the batch's vertices or a fog table changes */
 static void vj_sync(void) {
+#ifdef __PPU__
+    if (ps3_run_on) ps3_run_sync();     /* the polygon runs read the fog tables too */
+#endif
     if (thrash_vjob) { vj_close(); thrash_vjob->sync(); }
 }
 
@@ -511,14 +528,22 @@ static inline void words(uint32_t *w, uint32_t a) {
     w[4] = LD32(a + 16u); w[5] = LD32(a + 20u); w[6] = LD32(a + 24u); w[7] = LD32(a + 28u);
 }
 static void prim_words(int type, const uint32_t *w, uint32_t nv);
+#ifdef NFS4_PC_CHECKS
+void (*thrash_prim_check)(const uint32_t *w, int n);     /* native.c, NFS4_RUN_SHADOW: each triangle and quad the game draws */
+#define PRIM_CHECK(w, n) do { if (thrash_prim_check) thrash_prim_check(w, n); } while (0)
+#else
+#define PRIM_CHECK(w, n) ((void)0)
+#endif
 static void tri_culled(uint32_t a, uint32_t b, uint32_t c) {
     uint32_t w[24];
     words(w, a); words(w + 8, b); words(w + 16, c);
+    PRIM_CHECK(w, 3);
     prim_words(3, w, 3);
 }
 static void quad_culled(uint32_t a, uint32_t b, uint32_t c, uint32_t d) {
     uint32_t w[32];
     words(w, a); words(w + 8, b); words(w + 16, c); words(w + 24, d);
+    PRIM_CHECK(w, 4);
     prim_words(4, w, 4);
 }
 static void line(uint32_t a, uint32_t b) {
@@ -709,6 +734,9 @@ static void setup(void) {
     rt_log("thrash: native driver, display %ux%u", T.DW, T.DH);
     if (thrash_worker_on) worker_start();
     if (worker_up) thrash_vjob = NULL;    /* one or the other */
+#ifdef __PPU__
+    if (!worker_up && !thrash_vjob && rt_cfg_int("spu_runs", 0)) ps3_run_start();
+#endif
     if (thrash_vjob) rt_log("thrash: vertex jobs on (%s)", thrash_vjob == &thrash_vjob_cpu ? "this thread" : "platform");
 }
 
@@ -1183,15 +1211,46 @@ API(sync) {
 API(lockwindow) { setup(); RET(0, do_lock()); }
 API(unlockwindow) { do_unlock(); RET(1, SUCCESS); }
 
+/* The sun sample (native.c, 0x46ca20): a 2x2 read at the end of a frame, whose result the game uses in later
+ * frames, so nothing has to wait for the GPU at once. thrash_defer: 1 from the native, this read may be deferred;
+ * readrect answers 2 if it was, 3 if the sample cannot matter (black pixels handed to the game in both).
+ *   3: the race runs 16-bit here while the game takes the mode for 32-bit (0x8539ac), so it fills half of its
+ *      32-bit pixels and averages them with black: 127 at most, and the glare wants 224. The glare has never
+ *      shown in this port; the read only cost the wait for the GPU, a whole frame's drawing.
+ *   2: with sun_glare = 1 (port.txt) the sample is right and the glare shows. thrash_defer_finish waits for the
+ *      copy and gives the 4 pixels (ARGB).
+ * The renderer's part: gfx_defer_read starts the copy (0: cannot), gfx_defer_wait returns the pixels. */
+int thrash_defer;
+int (*gfx_defer_read)(uint32_t x, uint32_t y);
+const uint32_t *(*gfx_defer_wait)(void);
+static uint32_t defer_px[4];
+static int sun_glare(void) { static int on = -1; if (on < 0) on = rt_cfg_int("sun_glare", 0); return on; }
+const uint32_t *thrash_defer_finish(void) { return gfx_defer_wait ? gfx_defer_wait() : defer_px; }
+static int defer_now(uint32_t x, uint32_t y) {      /* renderers without gfx_defer_read: read at once */
+    uint32_t *b = (uint32_t *)malloc((size_t)T.PW * 8);
+    gfx_read_rows(b, y, y + 2);
+    defer_px[0] = b[x]; defer_px[1] = b[x + 1]; defer_px[2] = b[T.PW + x]; defer_px[3] = b[T.PW + x + 1];
+    free(b);
+    return 1;
+}
+
 API(readrect) {
     uint32_t x = ARG(0), y = ARG(1), w = ARG(2), h = ARG(3), out = ARG(4), bpp, row, len;
     /* Every race frame with the sun in view the game reads the 2x2 pixels under it (0x46ca20), to hide its
      * glare behind hills and cars. A whole-frame lock for those took 250 ms at 1920x1080 on the PS3: where
      * mode pixels are display pixels and no lock holds the frame, only the rows asked for are read. */
     if (!T.scaled && !T.shadow_ok && h <= 16 && x < T.W && w <= T.W - x && y < T.H && h <= T.H - y) {
-        uint32_t *buf = (uint32_t *)malloc((size_t)T.PW * h * 4), i;
+        uint32_t *buf, i;
         uint8_t *d = X86_PTR(out);
         drain();
+        if (thrash_defer == 1 && w == 2 && h == 2 && T.bits == 16 && LD32(GA_SCREEN_BITS) == 32) {
+            thrash_defer = !sun_glare() ? 3 : (gfx_defer_read ? gfx_defer_read(x, y) : defer_now(x, y)) ? 2 : 1;
+#ifdef NFS4_PC_CHECKS     /* NFS4_SUN_READ: still read, result unused, so the command stream can be compared with older builds */
+            if (thrash_defer == 3 && getenv("NFS4_SUN_READ")) defer_now(x, y);
+#endif
+            if (thrash_defer != 1) { memset(d, 0, 8); RET(5, SUCCESS); }
+        }
+        buf = (uint32_t *)malloc((size_t)T.PW * h * 4);
         gfx_read_rows(buf, y, y + h);
         for (row = 0; row < h; row++)
             for (i = 0; i < w; i++) {
@@ -1427,6 +1486,90 @@ static void r_snapshot(RState *s) {
     memset(s, 0, sizeof *s);            /* compared with memcmp: no stray padding bytes */
     s->st = T.st; s->cull = T.cull;
     vctx_init(&s->k);
+}
+
+/* ---- polygon runs drawn outside the game's code (native.c 0x46afa0, 0x46c310) ---------- */
+/* On the PS3 a run goes to the SPUs (port option spu_runs: 1 the track quads, 2 the car triangles too). On the PC,
+ * NFS4_RUNS=1 or 2 draws it here at once with the same code (polyrun.h): the command stream has to stay the same.
+ * kind: 0 track quads, 1 car triangles; node, n: the run; known: which of the first primitive's states (1 blend,
+ * 2 texture) the game's own copies already hold, so that it would not send them: the driver has to agree then
+ * (a view starts with the copies reset). blend, tex: the first primitive's. Returns 0, with nothing done, when
+ * the run has to go the usual way: a state the SPU program does not draw, or no room. */
+static uint32_t run_no[4];
+int thrash_runs(void) {
+#ifdef __PPU__
+    extern int ps3_run_cars;
+    return ps3_run_on ? 1 + ps3_run_cars : 0;
+#else
+    static int on = -1;
+    if (on < 0) on = getenv("NFS4_RUNS") ? atoi(getenv("NFS4_RUNS")) : 0;
+    return on;
+#endif
+}
+#ifndef __PPU__
+static uint32_t run_calls;
+static void run_prim(void *x, const uint32_t *w, int n, uint32_t tex, uint32_t blend) {
+    const Tex *t = tex_of(tex);
+    int id = t ? t->gfx : 0;
+    (void)x;
+    if (T.st.tex != id || T.st.blend_fn != blend) { T.st.tex = id; T.st.blend_fn = (uint8_t)blend; r_dirty = 1; }
+    prim_words(n, w, (uint32_t)n);
+}
+#endif
+int thrash_run(int kind, uint32_t node, uint32_t n, const PrClip *clip, uint32_t known, uint32_t blend, uint32_t tex) {
+    const GfxState *s = &T.st;
+    const Tex *t = tex_of(tex);
+    if (worker_up || thrash_vjob || !T.ready) return 0;
+    if (s->texop != GFX_TEX_MODULATE || (!s->linear && T.sc != 1.0f)) { run_no[0]++; return 0; }
+    if (((known & 1) && blend != s->blend_fn) || ((known & 2) && (t ? t->gfx : 0) != s->tex)) { run_no[1]++; return 0; }
+    if (T.fog_alphas && !s->fog) { run_no[2]++; return 0; }
+#ifdef __PPU__
+    {   static int ids[RUN_TEXTURES + 1];
+        RunJob *j;
+        int i;
+        drain();                        /* the open batch comes first */
+        if (r_dirty) { r_snapshot(&R); r_dirty = 0; }
+        if (gfx_run_wants_ids(s)) for (i = 0; i < T.ntex; i++) ids[i + 1] = T.tex[i].gfx;
+        j = ps3_run_get();
+        j->mem_ea = (uint64_t)(uintptr_t)x86_mem;
+        j->kind = (uint32_t)kind; j->node = node; j->n = n; j->fogval = s->fog != 0; j->clip = *clip;
+        j->fz_ea = T.fog_alphas ? (uint64_t)(uintptr_t)fog_z_table() : 0;
+        j->fr_ea = T.fog_mode ? (uint64_t)(uintptr_t)fog_rhw_table() : 0;
+        j->tgen = vj_tgen;
+        j->flags = (T.scaled ? RUN_SCALED : 0) | (T.flat ? RUN_FLAT : 0) | (T.fog_alphas ? RUN_ALPHAS : 0) | (T.fog_mode ? RUN_FOGMODE : 0) |
+                   (s->address == GFX_ADDR_WRAP && (s->linear || s->mip) ? RUN_WRAP : 0);
+        j->cull = R.cull; j->fz0 = T.fog_table[0];
+        j->ox = T.ox; j->oy = T.oy; j->sc = T.sc; j->bias = T.depth_bias;
+        if (!gfx_run(s, j, ids, (uint32_t)T.ntex)) { run_no[3]++; return 0; }
+    }
+#else
+    {   PrSink o = {NULL, run_prim};
+        uint32_t cur = 0;
+        int odd = 0;
+        run_calls = kind ? pr_car_run(clip, &o, node, n, &cur, &odd) : pr_track_run(clip, &o, node, n, &cur);
+    }
+#endif
+    dirty();
+    return 1;
+}
+/* the driver's state after a run: as its last record left it */
+void thrash_run_end(uint32_t blend, uint32_t tex) {
+    const Tex *t = tex_of(tex);
+    T.st.blend_fn = (uint8_t)blend; T.st.tex = t ? t->gfx : 0;
+    r_dirty = 1;
+}
+/* deterministic mode: the guest calls the last run stood for */
+uint32_t thrash_run_ticks(void) {
+#ifdef __PPU__
+    return ps3_run_ticks();
+#else
+    return run_calls;
+#endif
+}
+void thrash_run_stats(void) {
+    if (run_no[0] | run_no[1] | run_no[2] | run_no[3])
+        rt_log("polygon runs drawn the usual way: %u other texture state, %u driver state not the game's, %u depth fog, %u no room", (unsigned)run_no[0], (unsigned)run_no[1], (unsigned)run_no[2], (unsigned)run_no[3]);
+    memset(run_no, 0, sizeof run_no);
 }
 
 /* ---- the driver worker ------------------------------------------------------------- */

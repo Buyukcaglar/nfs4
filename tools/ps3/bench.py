@@ -43,7 +43,7 @@ sys.path.insert(0, os.path.dirname(__file__))
 import console  # noqa: E402
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), '..', '..'))
-FLAGS = ('fixclock', 'det', 'worker', 'vjob', 'ab', 'prof', 'time', 'trace', 'smt_burn')   # main_ps3.c
+FLAGS = ('fixclock', 'det', 'worker', 'parsound', 'vjob', 'ab', 'prof', 'time', 'trace', 'smt_burn')   # main_ps3.c
 CONFIG = console.USER + '/savedata/config.dat'
 PORT = console.USER + '/port.txt'
 ABSENT = object()                                       # one_run: remove port.txt
@@ -162,6 +162,8 @@ def one_run(out, name, secs, clock, flags, eboot, shot, nframes=0, manifest=None
     frames = console.get(console.USER + '/frames.csv')
     logp = os.path.join(out, name + '.log')
     open(logp, 'wb').write(log)
+    if clock == 'det' and b'deterministic mode refused' in log:      # its frames and captures cannot be compared
+        raise RuntimeError('deterministic mode refused: build with --cflags=-DX86_DET_TICKS (' + logp + ')')
     cmd = [sys.executable, '-I', os.path.join(ROOT, 'tools', 'bench_manifest.py'), '--platform', 'ps3', '--log', logp,
            '--label', name, '--scenario', 'single race, autopilot %d s, frames %s, clock %s, flags %s%s' % (secs, nframes or 'by time', clock, ','.join(sorted(flags)) or 'none', ', capture run (not timed)' if shot else ''),
            '--out', os.path.join(out, name + '.json')]
@@ -194,6 +196,8 @@ def main():
     ap.add_argument('--other-label', default='B')
     ap.add_argument('--other-manifest', help="the second EBOOT's build_manifest.json")
     ap.add_argument('--label', default='A')
+    ap.add_argument('--eboot', help='an EBOOT.BIN for side A instead of the installed one (the installed one is put back)')
+    ap.add_argument('--manifest', help="side A's build_manifest.json (with --eboot)")
     ap.add_argument('--shots', action='store_true', help='one extra, untimed run per side with a full-size frame capture')
     ap.add_argument('--port', action='append', default=[], help='KEY=VALUE in USER/port.txt for these runs (restored after)')
     ap.add_argument('--other-port', action='append', default=[], help='KEY=VALUE for side B only (paired; with no --other-eboot, B is the same EBOOT)')
@@ -227,10 +231,15 @@ def main():
         if keep.saved[console.APP + '/USRDIR/EBOOT.BIN'] is None:
             raise SystemExit('no EBOOT.BIN installed on the console')
     mine = keep.saved.get(console.APP + '/USRDIR/EBOOT.BIN')
+    if a.eboot:
+        keep.note(console.APP + '/USRDIR/EBOOT.BIN')
+        if keep.saved[console.APP + '/USRDIR/EBOOT.BIN'] is None:
+            raise SystemExit('no EBOOT.BIN installed on the console')
+        mine = open(a.eboot, 'rb').read()
     order = []
     for i in range(a.runs):                                 # A B B A A B B A ...
         paired = other is not None or bool(a.other_port)
-        pair = [(a.label, mine if other else None), (a.other_label, other)] if paired else [(a.label, None)]
+        pair = [(a.label, mine if other or a.eboot else None), (a.other_label, other or (mine if a.eboot else None))] if paired else [(a.label, mine if a.eboot else None)]
         order += pair if i % 2 == 0 else pair[::-1]
     results, failed = [], None
     try:
@@ -239,7 +248,7 @@ def main():
             print('run %d of %d: %s' % (n + 1, len(order), name))
             side_b = label == a.other_label and (other is not None or bool(a.other_port))
             results.append((label, one_run(out, name, a.secs, a.clock, flags, eb, False, a.frames,
-                                           a.other_manifest if side_b and other else None,
+                                           a.other_manifest if side_b and other else a.manifest,
                                            port_b if side_b else port_a, a.shot_frame)))
         if a.shots:
             for label, eb in ([(a.label, mine if other else None), (a.other_label, other)] if other else [(a.label, None)]):

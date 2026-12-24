@@ -89,13 +89,26 @@ static const char *folder_near(void) {
     return NULL;
 }
 
+/* --fullscreen / --windowed, with one or two dashes or a slash, any case: 1, 0; -1 = another option */
+static int window_option(const char *a) {
+    while (*a == '-' || *a == '/') a++;
+    if (!SDL_strcasecmp(a, "fullscreen") || !SDL_strcasecmp(a, "full-screen")) return 1;
+    if (!SDL_strcasecmp(a, "windowed") || !SDL_strcasecmp(a, "window")) return 0;
+    return -1;
+}
+
 int main(int argc, char **argv) {
-    const char *root = NULL;
-    int i;
+    extern int gfx_fullscreen;                         /* gfx_gl.c */
+    const char *root = NULL, *ignored[8];
+    int i, nignored = 0;
     for (i = 1; i < argc; i++) {
         if (!strcmp(argv[i], "--trace-api")) g_log_api = 1;
         else if (!strcmp(argv[i], "--prof")) rt_prof_start();
         else if (!strcmp(argv[i], "--user") && i + 1 < argc) snprintf(g_user_root, sizeof g_user_root, "%s", argv[++i]);
+        else if ((argv[i][0] == '-' || argv[i][0] == '/') && window_option(argv[i]) >= 0) gfx_fullscreen = window_option(argv[i]);
+        /* The game folder. An option this program does not have (a launcher may add its own) is not one, nor is a
+         * word after a folder that is right: taken for the folder, it stopped the start (#3). */
+        else if (argv[i][0] == '-' || (root && game_dir_ok(root) && !game_dir_ok(argv[i]))) { if (nignored < 8) ignored[nignored++] = argv[i]; }
         else root = argv[i];
     }
     if (!root) root = folder_recall();
@@ -151,6 +164,7 @@ int main(int argc, char **argv) {
         rt_log_open(log);
     }
     plat_mkdir(g_user_root);
+    for (i = 0; i < nignored; i++) rt_log("command line: \"%s\" is not an option of this program: ignored", ignored[i]);
     folder_remember(root);
     /* the window takes the exe's icon (resource 1, CMakeLists.txt) when the build has one */
     SDL_SetHint(SDL_HINT_WINDOWS_INTRESOURCE_ICON, "1");

@@ -17,10 +17,17 @@
 #define AP_ROAD 0x64f1a4u               /* pointer to the road nodes */
 #define AP_NODES 0x65a9d0u              /* number of road nodes: a lap */
 #define AP_NODE_SIZE 84u
+#define GA_SCREEN_BITS 0x8539acu        /* bits a pixel of the mode as the game takes it: 32, though the race runs 16-bit */
 /* the front end's pointer (dinput.c): box left, top, right, bottom; position */
 #define PTR_BOX 0x689500u              /* from 0x46d630, which moves the pointer inside its box */
 #define PTR_X 0x689510u
 #define PTR_Y 0x689514u
+/* the panel over the replay after a race (Race Summary): 0x51ec70 lets the mouse alone work its (-) / (+) button.
+ * PANEL_SLIDE: 0 shown, -74 hidden, in between on its way; the button negates it, or makes 0 into -1. */
+#define PANEL_SLIDE 0x853b6cu
+#define PANEL_BLOCKED 0x853b24u        /* not 0: another menu is open */
+#define PANEL_MODE 0x7c4be4u           /* 2: the replay after a race */
+#define PANEL_READY 0x853b74u          /* 0: no input taken */
 /* the Controllers screen's remap prompt (dinput.c): 0x477620 reads the joysticks through 0x46dda0, whose
  * frame holds one of these return addresses REMAP_RET_OFF above the arguments of GetDeviceState */
 #define REMAP_RET_A 0x477650u

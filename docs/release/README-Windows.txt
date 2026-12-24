@@ -1,4 +1,4 @@
-Need for Speed: High Stakes - native Windows port, v1.0.1
+Need for Speed: High Stakes - native Windows port, v1.0.2
 https://github.com/Buyukcaglar/nfs4
 
 This program is made from a translation of the game's own program. It contains none of the game's
@@ -22,12 +22,16 @@ free Modern Patch v0.1.0 by VEG (https://veg.by).
    Or unpack this NFS4 folder into the game folder (so that it holds NFS4\nfs4.exe beside the game's
    own nfs4.exe, data and savedata) and double-click NFS4\nfs4.exe: it finds the game by itself.
 
-   Alt+Enter switches full screen. The window can be resized. The race is drawn at the screen's own
+   Alt+Enter switches between full screen and a window at any time. To start in full screen, set fullscreen = 1 in USER\port.txt (add
+   the line if your file has none) or start nfs4.exe with --fullscreen. The window can be resized. The race is drawn at the screen's own
    resolution; USER\port.txt can set another (resolution). A click on the icon in the title bar (or a
    right click on the title bar) opens the menu with Full screen and About. The window follows
    Windows' dark or light mode.
 
 3. CONTROLS
+
+   In the replay after a race, triangle (Y), the H key or a click on the (-) button hides or shows the
+   results.
 
    The game's own keyboard controls, the mouse in the menus, and the first game controller found. The
    game's Controllers menu changes them.

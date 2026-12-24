@@ -92,6 +92,8 @@ int main(void) {
             extern int thrash_worker_on;
             if (stat(APP_DIR "/USER/worker", &st) == 0) { sysLv2FsUnlink(APP_DIR "/USER/worker"); thrash_worker_on = 1; }
         }
+        /* USER/parsound: the game's sound mixer beside the game thread (sched.c rt_par_begin), one-shot while measured */
+        if (stat(APP_DIR "/USER/parsound", &st) == 0) { sysLv2FsUnlink(APP_DIR "/USER/parsound"); rt_par_sound = 1; }
         {   /* USER/vjob: the driver's vertex jobs on the SPUs (spu_vjob.c), one-shot while measured */
             extern int ps3_vjob_start(void);
             if (stat(APP_DIR "/USER/vjob", &st) == 0) { sysLv2FsUnlink(APP_DIR "/USER/vjob"); ps3_vjob_start(); }
@@ -119,8 +121,8 @@ int main(void) {
         FILE *bf = fopen(APP_DIR "/USER/benchframes", "r");
         if (bf) { unsigned v = 0; if (fscanf(bf, "%u", &v) == 1 && v <= 16384u) rt_bench_frames = v; fclose(bf); }
     }
-    rt_log("switches: fixclock %d, det %d, prof %d, timers %d, worker %d, SPU vertex jobs %d, native A/B %d, smt_burn %d, API trace %d",
-               rt_fixclock, x86_det, rt_prof_on(), rt_prof_timers_on(), thrash_worker_on, thrash_vjob != NULL, rt_nat_ab[0] != 0, gfx_smt_burn, g_log_api);
+    rt_log("switches: fixclock %d, det %d, prof %d, timers %d, worker %d, parsound %d, SPU vertex jobs %d, native A/B %d, smt_burn %d, API trace %d",
+               rt_fixclock, x86_det, rt_prof_on(), rt_prof_timers_on(), thrash_worker_on, rt_par_sound, thrash_vjob != NULL, rt_nat_ab[0] != 0, gfx_smt_burn, g_log_api);
     }
     g_arena_size = 112u * 1024u * 1024u;
     snprintf(g_user_root, sizeof g_user_root, "%s", APP_DIR "/USER");   /* saves survive a reinstall */

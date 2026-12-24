@@ -11,9 +11,19 @@ extern unsigned int x86_trace_pos;
 extern volatile int x86_enter_all;
 void x86_enter_slow(struct Cpu *c, unsigned int addr);
 void x86_trace_enter(struct Cpu *c, unsigned int addr);   /* the same, as a function (natives) */
+#ifdef __PPU__
+/* PS3: the game's frame allocator starts over (0x510a00): the SPUs' polygon runs have to be done reading. The
+ * address is a constant at each entry, so only that one function has the call. */
+extern int ps3_run_on;
+void ps3_run_sync(void);
+#define X86_ENTER_HOOK(a) do { if (__builtin_constant_p(a) && (a) == 0x510a00u && ps3_run_on) ps3_run_sync(); } while (0)
+#else
+#define X86_ENTER_HOOK(a) ((void)0)
+#endif
 #define X86_ENTER(a) do {                                                                  \
         unsigned int p_ = ++x86_trace_pos;                                                 \
         x86_trace_ring[p_ & (X86_TRACE_N - 1u)] = (a);                                     \
+        X86_ENTER_HOOK(a);                                                                 \
         if (__builtin_expect(x86_enter_all | !(p_ & 63u), 0)) x86_enter_slow(c, (a));      \
     } while (0)
 #endif

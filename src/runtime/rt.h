@@ -98,6 +98,8 @@ extern void (*rt_par_core_hook)(void);          /* platform: put the calling thr
 extern volatile int rt_npar;                    /* threads in a parallel region now */
 void rt_par_begin(struct Cpu *c);
 void rt_par_end(struct Cpu *c);
+int  rt_mix_lock(struct Cpu *c);                /* take the locks the mixer is known to use, all or none: 1 if all are held (sched.c) */
+void rt_mix_unlock(struct Cpu *c);
 int rt_par_pause(struct Cpu *c);                /* 1: c was parallel and now holds the token */
 void rt_par_resume(struct Cpu *c);
 /* Frame statistics (always on): call at the start of each present with the game thread's work time

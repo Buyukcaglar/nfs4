@@ -1,7 +1,7 @@
-Need for Speed: High Stakes - native PlayStation 3 port, v1.0.1
+Need for Speed: High Stakes - native PlayStation 3 port, v1.0.2
 https://github.com/Buyukcaglar/nfs4
 
-NFS4-v1.0.1-PS3-NFS400001-nodata.pkg is the program only. It is made from a translation of the game's
+NFS4-v1.0.2-PS3-NFS400001-nodata.pkg is the program only. It is made from a translation of the game's
 own program and contains none of the game's data: you need your own copy of Need for Speed: High
 Stakes (or Road Challenge) on a PC disc and the free Modern Patch v0.1.0 by VEG (https://veg.by).
 
@@ -28,6 +28,7 @@ example webMAN's, or a USB stick and a file manager).
      triangle / square  shift up / down
      L1  horn     R1  reset car   D-pad down / up  spike strip / lights
      Select  look behind          Start  pause
+     In the replay after a race, triangle hides or shows the results.
    In the menus: D-pad to move, cross to choose, circle to go back. The game's Controllers menu
    changes the race controls. The controller rumbles with the game's force feedback. Player names
    are typed with the system keyboard.

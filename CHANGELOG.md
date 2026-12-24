@@ -1,5 +1,16 @@
 # Changelog
 
+## 1.0.2: 2026-12-24
+
+- **Start in full screen** ([#3](https://github.com/Buyukcaglar/nfs4/issues/3), Windows):
+  `fullscreen = 1` in `USER/port.txt`, or `--fullscreen` on the command line (`--windowed` for a
+  window). Alt+Enter switches between the two at any time, however the game was started.
+- **Hide the results in the replay after a race** ([#1](https://github.com/Buyukcaglar/nfs4/issues/1)):
+  triangle (Y on Windows controllers) hides and shows them on every platform, and H on the keyboard. The
+  game had only a mouse button for it, the (-) at the panel's top right, which a controller cannot reach.
+- An option the program does not know, such as one a launcher adds, no longer stops it with "The game
+  folder does not hold Need for Speed: High Stakes".
+
 ## 1.0.1: 2026-12-22
 
 - **Pause menu speed** ([NFS3 #25](https://github.com/Buyukcaglar/NFS3/issues/25), Windows): while the

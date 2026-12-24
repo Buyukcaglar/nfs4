@@ -1,0 +1,11 @@
+/* gfx_fp.cg for draws that only modulate (op = 1, 0, 0), with specular and fog: the same sums without the
+   terms that program multiplies by 0 (12 instructions, not 21). gfx_ps3.c chooses. */
+float4 main(float2 uv : TEXCOORD0, float2 rg : TEXCOORD1, float2 ba : TEXCOORD2, float2 srg : TEXCOORD3,
+            float2 sbf : TEXCOORD4, float2 opz : TEXCOORD6, float2 fogrg : TEXCOORD7,
+            uniform sampler2D tex : TEXUNIT0) : COLOR
+{
+    float4 t = tex2D(tex, uv);
+    float3 rgb = t.rgb * float3(rg, ba.x);
+    rgb = lerp(float3(fogrg, opz.y), rgb + float3(srg, sbf.x), sbf.y);
+    return saturate(float4(rgb, t.a * ba.y));
+}

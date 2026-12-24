@@ -1,0 +1,7 @@
+/* gfx_fp.cg for draws that only modulate and have neither fog nor specular (6 instructions, not 21). */
+float4 main(float2 uv : TEXCOORD0, float2 rg : TEXCOORD1, float2 ba : TEXCOORD2,
+            uniform sampler2D tex : TEXUNIT0) : COLOR
+{
+    float4 t = tex2D(tex, uv);
+    return saturate(float4(t.rgb * float3(rg, ba.x), t.a * ba.y));
+}

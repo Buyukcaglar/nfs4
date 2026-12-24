@@ -48,9 +48,9 @@ Each release file comes with a short guide:
 
 | Platform | File | Guide |
 |---|---|---|
-| Windows | `NFS4-v1.0.1-Windows-x64.zip` | `README.txt` inside |
-| PS3 | `NFS4-v1.0.1-PS3-NFS400001-nodata.pkg` | `README-PS3.txt` |
-| PS Vita | `NFS4-v1.0.1-PSVita-nodata.vpk` | `README-PSVita.txt` |
+| Windows | `NFS4-v1.0.2-Windows-x64.zip` | `README.txt` inside |
+| PS3 | `NFS4-v1.0.2-PS3-NFS400001-nodata.pkg` | `README-PS3.txt` |
+| PS Vita | `NFS4-v1.0.2-PSVita-nodata.vpk` | `README-PSVita.txt` |
 
 In short, every platform needs a **game folder**: the game with the Modern Patch v0.1.0 applied.
 
@@ -82,9 +82,11 @@ In short, every platform needs a **game folder**: the game with the Modern Patch
 | Spike strip / lights | D-pad down / up | D-pad down / up |
 | Look behind | Select (Back) | Select |
 | Pause | Start | Start |
+| Replay after a race: hide / show the results | triangle (Y) | triangle |
 
 The game's Controllers menu can change all of these. On Windows the game's own keyboard controls work
-as well. Alt+Enter switches full screen.
+as well; in the replay after a race, H or a click on the (-) button hides the results. Alt+Enter switches between full screen and a window at any time; to start in full screen, set `fullscreen = 1` in
+`USER/port.txt` (add the line if your file has none) or start the program with `--fullscreen`.
 
 ## Play through a launcher (Windows)
 

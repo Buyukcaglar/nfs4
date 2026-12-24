@@ -6,6 +6,8 @@
  * lfs, and every float it writes the other way round. The Cell stalls about 40 cycles on each of these
  * load-hit-stores. Here the guest words are copied in bulk into host buffers first, the float maths
  * reads them from there well after they were stored, and the results go back the same way. */
+#include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include "x86.h"
 #include "plat.h"
@@ -437,6 +439,206 @@ static inline void car_depth(uint8_t *m, uint32_t v, double K, double C) {
 }
 
 void nfs4_00454cd0(Cpu *c);
+/* The polygon runs walk linked nodes scattered over memory, and the PS3's in-order CPU stalls some hundred cycles on
+ * each cache miss. While a node is drawn, the next node's vertices and the node after it are fetched. Only hints:
+ * no value is read early for use, and a hint on a bad address does nothing. n: vertices of the next node. */
+static inline void prefetch_node(const uint8_t *m, uint32_t node, uint32_t end, uint32_t n) {
+    uint32_t nx = x86_ld32_(m, node), k, nn;
+    if (!nx) return;
+    for (k = 0; k < n; k++) __builtin_prefetch(m + x86_ld32_(m, nx + 8u + 4u * k), 1);
+    nn = x86_ld32_(m, nx);
+    if (nn) { __builtin_prefetch(m + nn, 0); __builtin_prefetch(m + nn + end, 0); }
+}
+
+/* ---- polygon runs handed to the driver whole (thrash.c thrash_run; on the PS3 the SPUs draw them) ---- */
+#define PR_LD32(a) x86_ld32_(x86_mem, (a))
+#ifdef NFS4_PC_CHECKS
+static uint32_t sw_cl[2];              /* triangles clipped: at the near limit, at the window only */
+#define PR_CLIPPED(all) (sw_cl[!((all) & 0x10)]++)
+#endif
+#include "../thrash/polyrun.h"
+int thrash_runs(void);
+int thrash_run(int kind, uint32_t node, uint32_t n, const PrClip *clip, uint32_t known, uint32_t blend, uint32_t tex);
+void thrash_run_end(uint32_t blend, uint32_t tex);
+uint32_t thrash_run_ticks(void);
+static void run_clip(PrClip *p) {
+    const uint8_t *m = x86_mem;
+    p->k0 = x86_ldf32_(m, 0x5b0830u); p->k1 = x86_ldf32_(m, 0x5b0834u);
+    p->x0 = x86_ldf32_(m, 0x680f68u); p->x1 = x86_ldf32_(m, 0x680f6cu); p->y0 = x86_ldf32_(m, 0x680f70u); p->y1 = x86_ldf32_(m, 0x680f74u);
+    p->near_ = x86_ldf32_(m, 0x680f8cu);
+}
+/* The rest of 0x46afa0 once its states are set: only the texture changes inside the run. The vertices do not
+ * get their texture coordinates and depths. Returns 1 with the node the run stopped at. */
+static int run_track(Cpu *c, uint32_t *at, uint32_t fl) {
+    uint8_t *const m = x86_mem;
+    uint32_t node = *at, last, n = 0, calls = 0, cur = x86_ld32_(m, 0x5b2b90u), t, h, first;
+    PrClip p;
+    t = x86_ld32_(m, node + 0x18u); first = t ? x86_ld32_(m, t + 4u) : 0;
+    h = cur;
+    do {
+        __builtin_prefetch(m + node + 256u);
+        if (x86_det) { uint32_t g; t = x86_ld32_(m, node + 0x18u); g = t ? x86_ld32_(m, t + 4u) : 0; if (g != h) { h = g; calls++; } }
+        n++; last = node;
+        node = x86_ld32_(m, node);
+    } while (node && !x86_ld16_(m, node + 4u) && x86_ld16_(m, node + 6u) == fl);
+    t = x86_ld32_(m, last + 0x18u); h = t ? x86_ld32_(m, t + 4u) : 0;
+    run_clip(&p);
+    if (!thrash_run(0, *at, n, &p, 1u | (uint32_t)(first == cur) << 1, fl & 1u, first)) return 0;
+    x86_st32_(m, 0x5b2b90u, h);
+    thrash_run_end(fl & 1u, h);
+    if (x86_det) for (calls += thrash_run_ticks(); calls; calls--) NATIVE_TICK();
+    *at = node;
+    return 1;
+}
+/* 0x46c310 the same way, from its start. A shine without a texture of its own (never seen) is left to the original:
+ * its texture coordinates are what an earlier triangle left in the vertices. */
+static int run_cars(Cpu *c, uint32_t *at) {
+    uint8_t *const m = x86_mem;
+    uint32_t start = *at, node = start, n = 0, own = 0, shine = 0, f0 = 0, s0 = 0, calls = 1, f, cur, h, tex, blend, first;
+    PrClip p;
+    do {
+        __builtin_prefetch(m + node + 264u); __builtin_prefetch(m + node + 264u + 128u);
+        f = m[node + 7u];
+        if (f & 0x80) { own = node; if (!f0) f0 = node; }
+        if (f & 0x40) { if (!x86_ld32_(m, node + 0x50u)) return 0; shine = node; if (!s0) s0 = node; }
+        n++;
+        node = x86_ld32_(m, node);
+    } while (node && x86_ld16_(m, node + 4u) == 3);
+    if (!own && !shine) return 0;
+    cur = x86_ld32_(m, 0x5b2b90u); blend = x86_ld32_(m, 0x5b2b94u);
+    first = own ? x86_ld32_(m, f0 + 0x18u) : x86_ld32_(m, s0 + 0x50u);
+    tex = shine ? x86_ld32_(m, shine + 0x50u) : x86_ld32_(m, own + 0x18u);
+    if (x86_det) {                      /* the state calls: 0x68 to 0 unless it is, to 1, and the textures */
+        uint32_t pass, e;
+        if (blend) calls++;
+        for (h = cur, pass = 0; pass < 2; pass++)
+            for (e = start; e != node; e = x86_ld32_(m, e))
+                if (m[e + 7u] & (pass ? 0x40 : 0x80)) { uint32_t g = x86_ld32_(m, e + (pass ? 0x50u : 0x18u)); if (g != h) { h = g; calls++; } }
+    }
+    run_clip(&p);
+    if (!thrash_run(1, start, n, &p, (uint32_t)(own && !blend) | (uint32_t)(first == cur) << 1, 0, first)) return 0;
+    x86_st32_(m, 0x5b2b94u, 1); x86_st32_(m, 0x5b2b90u, tex);
+    thrash_run_end(1, tex);
+    if (x86_det) for (calls += thrash_run_ticks(); calls; calls--) NATIVE_TICK();
+    *at = node;
+    return 1;
+}
+
+#ifdef NFS4_PC_CHECKS
+extern volatile int x86_enter_all;
+void rt_log(const char *fmt, ...);
+/* NFS4_RUN_CHECK=1 (PC): how long a polygon run's inputs stay as they were, the question before the runs can be
+ * drawn by other processors. Each node drawn by 0x46afa0 and 0x46c310 is noted with a hash of what drawing it reads; at the frame
+ * allocator's reset (0x510a00) and at each present every noted node is hashed again, and a difference is
+ * logged. What the runs themselves write (depths; texture coordinates and colours that come from the node)
+ * is not an input. */
+int run_check_on = -1;
+static struct { uint32_t node, kind, h; } *rc_n;
+static uint32_t rc_kinds[2], rc_cnt, rc_total, rc_bad, rc_waits, rc_lost;
+#define RC_MAX 65536u
+static uint32_t rc_mix(uint32_t h, uint32_t v) { h = (h ^ v) * 0x01000193u; return h ^ h >> 15; }
+static uint32_t rc_hash(uint32_t node, uint32_t kind) {
+    const uint8_t *m = x86_mem;
+    uint32_t h = 0x811c9dc5u, i, nv = kind ? 3 : 4, fl = x86_ld16_(m, node + 6u), tr = x86_ld32_(m, node + 0x18u), nx = x86_ld32_(m, node);
+    h = rc_mix(h, nx);
+    h = rc_mix(h, x86_ld32_(m, node + 4u) & (kind ? 0xbfffffffu : 0xffffffffu));    /* the car run clears that bit itself */
+    if (nx) h = rc_mix(h, x86_ld32_(m, nx + 4u) & 0xbfffffffu);
+    for (i = 8; i < (kind ? 0x80u : 0x40u); i += 4) h = rc_mix(h, x86_ld32_(m, node + i));
+    if (!kind && tr) h = rc_mix(h, x86_ld32_(m, tr + 4u));
+    for (i = 0; i < nv; i++) {
+        uint32_t v = x86_ld32_(m, node + 8u + 4u * i);
+        h = rc_mix(h, x86_ld32_(m, v)); h = rc_mix(h, x86_ld32_(m, v + 4u)); h = rc_mix(h, x86_ld32_(m, v + 0xcu)); h = rc_mix(h, m[v + 0x14u]);
+        if (!kind) h = rc_mix(h, x86_ld32_(m, v + 0x10u));
+        if (!kind && tr && !(fl & 4) && (fl & 2)) { h = rc_mix(h, x86_ld32_(m, v + 0x18u)); h = rc_mix(h, x86_ld32_(m, v + 0x1cu)); }
+    }
+    return h;
+}
+static void run_check_note(uint32_t node, uint32_t kind) {
+    const uint8_t *m = x86_mem;
+    uint32_t fl = x86_ld16_(m, node + 6u);
+    if (!rc_n) rc_n = malloc(RC_MAX * sizeof *rc_n);
+    for (;;) {
+        if (rc_cnt < RC_MAX) { rc_n[rc_cnt].node = node; rc_n[rc_cnt].kind = kind; rc_n[rc_cnt++].h = rc_hash(node, kind); rc_total++; } else rc_lost++;
+        node = x86_ld32_(m, node);
+        if (!node || x86_ld16_(m, node + 4u) != (kind ? 3u : 0u) || (!kind && x86_ld16_(m, node + 6u) != fl)) break;
+    }
+}
+void run_check_wait(const char *where) {
+    uint32_t i, bad[2] = {0, 0};
+    if (run_check_on <= 0) return;
+    rc_kinds[where[0] == 'p']++;
+    /* NFS4_RUN_CHECK=2, the control: checked only at every other present, when the next frame has been drawn
+     * over the noted one, so changes must show */
+    if (run_check_on == 2 && (where[0] != 'p' || rc_kinds[1] % 2)) return;
+    for (i = 0; i < rc_cnt; i++) if (rc_hash(rc_n[i].node, rc_n[i].kind) != rc_n[i].h) {
+        if (rc_bad++ < 40) rt_log("run check: %s node %08x changed before the %s (%u of %u since the last wait)", rc_n[i].kind ? "car" : "track", rc_n[i].node, where, i, rc_cnt);
+        bad[rc_n[i].kind]++;
+    }
+    rc_cnt = 0;
+    if (++rc_waits % 200 == 0) rt_log("run check: %u nodes, %u resets, %u presents, %u changed, %u not noted", rc_total, rc_kinds[0], rc_kinds[1], rc_bad, rc_lost);
+}
+#define RUN_CHECK(node, kind) do { if (run_check_on < 0) { run_check_on = getenv("NFS4_RUN_CHECK") ? atoi(getenv("NFS4_RUN_CHECK")) : 0; if (run_check_on) x86_enter_all = 1; } \
+        if (run_check_on) run_check_note(node, kind); } while (0)
+/* NFS4_RUN_SHADOW=1 (PC): polyrun.h against the game. Before a run is drawn, polyrun.h works out its primitives; each one
+ * the driver then gets is compared with them, word for word (texture coordinates only when there is a
+ * texture), with the texture and state 0x68 in force. NFS4_RUN_SHADOW=2: a control, one bit of the expected words is wrong. */
+typedef struct { uint32_t w[32], n, tex, st; } SwPrim;
+extern void (*thrash_prim_check)(const uint32_t *w, int n);
+static SwPrim *sw_p;
+static uint32_t sw_n, sw_at, sw_bad, sw_prims, sw_runs[2], sw_skip[2], sw_ctl, sw_planted;
+static int sw_on = -1, sw_active;
+#define SW_MAX 32768u
+static void sw_sink(void *ctx, const uint32_t *w, int n, uint32_t tex, uint32_t st) {
+    (void)ctx;
+    if (sw_n >= SW_MAX) return;
+    memcpy(sw_p[sw_n].w, w, 32u * (uint32_t)n); sw_p[sw_n].n = (uint32_t)n; sw_p[sw_n].tex = tex; sw_p[sw_n].st = st;
+    if (sw_on == 2 && ++sw_ctl % 100000 == 0) { sw_p[sw_n].w[8] ^= 1; sw_planted++; }
+    sw_n++;
+}
+static void sw_fail(const char *what, uint32_t a, uint32_t b) { if (sw_bad++ < 40) rt_log("run shadow: %s, primitive %u of %u: game %08x, polyrun %08x", what, sw_at, sw_n, a, b); }
+static void sw_prim(const uint32_t *w, int n) {
+    int i;
+    SwPrim *e;
+    if (!sw_active) return;
+    if (sw_at >= sw_n) { sw_fail("one primitive too many", (uint32_t)n, 0); return; }
+    e = &sw_p[sw_at];
+    if (e->n != (uint32_t)n) sw_fail("corners", (uint32_t)n, e->n);
+    else {
+        if (LD32(0x5b2b90u) != e->tex) sw_fail("texture", LD32(0x5b2b90u), e->tex);
+        if (LD32(0x5b2b94u) != e->st) sw_fail("state 0x68", LD32(0x5b2b94u), e->st);
+        for (i = 0; i < 8 * n; i++) if (w[i] != e->w[i] && ((i & 7) < 6 || e->tex)) { char t[24]; snprintf(t, sizeof t, "corner %d word %d", i / 8, i & 7); sw_fail(t, w[i], e->w[i]); break; }
+    }
+    sw_at++; sw_prims++;
+}
+static void run_shadow_begin(uint32_t node, uint32_t kind) {
+    PrClip p;
+    PrSink o = {NULL, sw_sink};
+    uint32_t tex = LD32(0x5b2b90u);
+    int odd = 0;
+    if (sw_on < 0) { sw_on = getenv("NFS4_RUN_SHADOW") ? atoi(getenv("NFS4_RUN_SHADOW")) : 0; if (sw_on) { sw_p = malloc(SW_MAX * sizeof *sw_p); thrash_prim_check = sw_prim; } }
+    sw_active = 0;
+    if (!sw_on) return;
+    sw_n = sw_at = 0;
+    if (!kind && x86_ld16_(x86_mem, node + 6u) & 0x20) { sw_skip[0]++; return; }
+    p.k0 = x86_ldf32_(x86_mem, 0x5b0830u); p.k1 = x86_ldf32_(x86_mem, 0x5b0834u);
+    p.x0 = x86_ldf32_(x86_mem, 0x680f68u); p.x1 = x86_ldf32_(x86_mem, 0x680f6cu); p.y0 = x86_ldf32_(x86_mem, 0x680f70u); p.y1 = x86_ldf32_(x86_mem, 0x680f74u);
+    p.near_ = x86_ldf32_(x86_mem, 0x680f8cu);
+    if (kind) pr_car_run(&p, &o, node, ~0u, &tex, &odd); else pr_track_run(&p, &o, node, ~0u, &tex);
+    if (odd) { sw_skip[1]++; return; }
+    sw_active = 1;
+    if (++sw_runs[kind] && (sw_runs[0] + sw_runs[1]) % 10000 == 0)
+        rt_log("run shadow: %u track and %u car runs, %u primitives (clipped: %u near, %u window), %u differences (%u planted); left to the game: %u track (0x20), %u car", sw_runs[0], sw_runs[1], sw_prims, sw_cl[0], sw_cl[1], sw_bad, sw_planted, sw_skip[0], sw_skip[1]);
+}
+static void run_shadow_end(void) {
+    if (sw_active && sw_at != sw_n) sw_fail("primitives missing", sw_at, sw_n);
+    sw_active = 0;
+}
+#else
+#define RUN_CHECK(node, kind) ((void)0)
+#define run_shadow_begin(node, kind) ((void)0)
+#define run_shadow_end() ((void)0)
+#endif
+
 /* 0x46c310: draw a run of car triangles (eax the first node; nodes linked at +0, the run continues
  * while the next node's word at +4 is 3) in two passes. Pass 1, nodes with bit 0x80 of +7: colours
  * (+0x40..) to the three vertices (+8, +0xc, +0x10; colour at +0x10, texture coordinates at +0x18),
@@ -453,6 +655,12 @@ static int native_46c310_(Cpu *c) {
     double K, C;
     memcpy(keep, c->r, sizeof keep);
     x86_trace_enter(c, 0x46c310u);
+    RUN_CHECK(start, 1);
+    run_shadow_begin(start, 1);
+    if (thrash_runs() >= 2) {
+        node = start;
+        if (run_cars(c, &node)) { memcpy(c->r, keep, sizeof keep); c->r[0] = node; native_ret(c, 0); return 1; }
+    }
     x86_st32_(m, s - 4u, keep[3]); x86_st32_(m, s - 8u, keep[1]); x86_st32_(m, s - 12u, keep[2]);
     x86_st32_(m, s - 16u, keep[6]); x86_st32_(m, s - 20u, keep[7]); x86_st32_(m, s - 24u, keep[5]);
     x86_st32_(m, ebp - 0xcu, start); x86_st32_(m, ebp - 8u, start);
@@ -461,6 +669,7 @@ static int native_46c310_(Cpu *c) {
     if (x86_ld32_(m, 0x5b2b94u)) { c->r[1] = 0; x86_st32_(m, 0x5b2b94u, 0); setstate_at(c, sp, 0x46c33eu, 0x68, 0); }
     node = start;
     for (;;) {                                         /* pass 1 */
+        prefetch_node(m, node, 0x7cu, 3);
         if (m[node + 7u] & 0x80) {
             uint32_t v0, v1, v2, tex, c0, c1, c2;
             x86_st32_(m, x86_ld32_(m, node + 8u) + 0x10u, x86_ld32_(m, node + 0x40u));
@@ -549,6 +758,7 @@ static int native_46c310_(Cpu *c) {
         x86_st32_(m, ebp - 0xcu, node);
         if (!node || x86_ld16_(m, node + 4u) != 3) break;
     }
+    run_shadow_end();
     memcpy(c->r, keep, sizeof keep);
     c->r[0] = node;
     native_ret(c, 0);
@@ -571,6 +781,8 @@ static int native_46afa0_(Cpu *c) {
     double K, C;
     memcpy(keep, c->r, sizeof keep);
     x86_trace_enter(c, 0x46afa0u);
+    RUN_CHECK(node, 0);
+    run_shadow_begin(node, 0);
     x86_st32_(m, s - 4u, keep[3]); x86_st32_(m, s - 8u, keep[1]); x86_st32_(m, s - 12u, keep[2]);
     x86_st32_(m, s - 16u, keep[6]); x86_st32_(m, s - 20u, keep[7]); x86_st32_(m, s - 24u, keep[5]);
     c->r[5] = ebp; c->r[4] = sp;
@@ -597,10 +809,12 @@ static int native_46afa0_(Cpu *c) {
     if (fl & 0x40) {
         if (x86_ld32_(m, 0x5b2b9cu) != 1) { c->r[1] = 1; x86_st32_(m, 0x5b2b9cu, 1); setstate_at(c, sp, 0x46b0b4u, 0xd, 1); }
     } else if (x86_ld32_(m, 0x5b2b9cu)) { c->r[6] = 0; x86_st32_(m, 0x5b2b9cu, 0); setstate_at(c, sp, 0x46b0d0u, 0xd, 0); }
+    if (!(fl & 0x20) && thrash_runs() && run_track(c, &node, fl)) { memcpy(c->r, keep, sizeof keep); c->r[0] = node; native_ret(c, 0); return 1; }
     K = x86_ldf32_(m, 0x5b0830u); C = x86_ldf32_(m, 0x5b0834u);
     for (;;) {
         uint32_t v0 = x86_ld32_(m, node + 8u), v1 = x86_ld32_(m, node + 0xcu), v2 = x86_ld32_(m, node + 0x10u), v3 = x86_ld32_(m, node + 0x14u);
         uint32_t tr = x86_ld32_(m, node + 0x18u);
+        prefetch_node(m, node, 0x3cu, 4);
         x86_st32_(m, ebp - 0x10u, v0); x86_st32_(m, ebp - 0xcu, v1); x86_st32_(m, ebp - 8u, v2); x86_st32_(m, ebp - 4u, v3);
         c->r[7] = tr;
         if (tr) {
@@ -650,6 +864,7 @@ static int native_46afa0_(Cpu *c) {
         x86_st32_(m, ebp - 0x18u, node);
         if (!node || x86_ld16_(m, node + 4u) || x86_ld16_(m, node + 6u) != fl) break;
     }
+    run_shadow_end();
     memcpy(c->r, keep, sizeof keep);
     c->r[0] = node;
     native_ret(c, 0);
@@ -1347,7 +1562,38 @@ void native_natlog_start(void) { if (natlog_on < 0) natlog_init(); }    /* at st
 void native_natlog_start(void) {}
 #endif
 
+/* The sun sample. At the end of a race frame, about every eighth, 0x46ca20 reads the 2x2 pixels under the sun
+ * and leaves their summed colour in 0x687bbc; the glare (0x4e41b0) looks at it in later frames, hidden when the
+ * sun is behind something. Reading at once means waiting until the GPU has drawn the whole frame. The driver
+ * skips a read that cannot matter, or only starts the copy (thrash.c, thrash_defer) and a mark is left in
+ * 0x687bbc; the glare collects the pixels first. The game's own resets of 0x687bbc overwrite the mark, and with it the sample, as they
+ * would the value. Nothing else reads it. */
+#define SUN_COLOUR 0x687bbcu
+#define SUN_PENDING 0x5afe5a1eu         /* not a colour the game makes: its top byte is 0 */
+extern int thrash_defer;
+const uint32_t *thrash_defer_finish(void);
+void nfs4_0046ca20_lifted(Cpu *c);
+static int native_46ca20_(Cpu *c) {
+    thrash_defer = 1;
+    nfs4_0046ca20_lifted(c);
+    if (thrash_defer == 2) ST32(SUN_COLOUR, SUN_PENDING);
+    thrash_defer = 0;
+    return 1;
+}
+static int native_4e41b0_(Cpu *c) {     /* the glare itself stays the lifted code */
+    if (LD32(SUN_COLOUR) == SUN_PENDING) {
+        const uint32_t *p = thrash_defer_finish();
+        uint32_t r = 0, g = 0, b = 0;
+        int i;
+        for (i = 0; i < 4; i++) { r += p[i] >> 16 & 0xFFu; g += p[i] >> 8 & 0xFFu; b += p[i] & 0xFFu; }
+        ST32(SUN_COLOUR, r >> 2 << 16 | g >> 2 << 8 | b >> 2);      /* as the game averages 32-bit pixels */
+    }
+    return 0;
+}
+
 NATIVE(0054bb10, 0x54bb10u, native_54bb10_)
+NATIVE(0046ca20, 0x46ca20u, native_46ca20_)
+NATIVE(004e41b0, 0x4e41b0u, native_4e41b0_)
 NATIVE(005470e0, 0x5470e0u, native_5470e0_)
 NATIVE(00564869, 0x564869u, native_564869_)
 NATIVE(0057a02d, 0x57a02du, native_57a02d_)

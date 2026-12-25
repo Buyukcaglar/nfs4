@@ -98,7 +98,8 @@ static void fix_case(char *host, size_t root) {
 
 /* What the game writes (settings, records, player history, saved tournaments, car specs, ghosts and
  * replays) is all in its SaveData folder. With a user folder that whole folder lives there, so
- * reinstalling the game files keeps it. The first start copies the disc's SaveData there. */
+ * reinstalling the game files keeps it. Every start copies what is new in the game folder's SaveData there:
+ * all of it at first, later the add-on cars a player puts in SaveData/Cars. */
 static void copy_file(const char *from, const char *to) {
     FILE *a, *b;
     char buf[8192];
@@ -106,9 +107,12 @@ static void copy_file(const char *from, const char *to) {
     if ((b = fopen(to, "rb")) != NULL) { fclose(b); return; }   /* already there */
     if (!(a = fopen(from, "rb"))) return;
     if ((b = fopen(to, "wb")) != NULL) {
-        while ((n = fread(buf, 1, sizeof buf, a)) > 0) fwrite(buf, 1, n, b);
-        fclose(b);
-        rt_log("user files: %s copied", to);
+        int ok = 1;
+        while (ok && (n = fread(buf, 1, sizeof buf, a)) > 0) ok = fwrite(buf, 1, n, b) == n;
+        if (ferror(a)) ok = 0;
+        if (fclose(b)) ok = 0;
+        if (!ok) remove(to);                        /* e.g. the disk is full: not half a file, which would stay */
+        rt_log("user files: %s %s", to, ok ? "copied" : "could not be copied");
     }
     fclose(a);
 }

@@ -3,7 +3,7 @@
 #ifndef NFS4_VERSION_H
 #define NFS4_VERSION_H
 
-#define NFS4_VERSION "1.0.2"
-#define NFS4_VERSION_NUM 1,0,2,0
+#define NFS4_VERSION "1.0.3"
+#define NFS4_VERSION_NUM 1,0,3,0
 
 #endif

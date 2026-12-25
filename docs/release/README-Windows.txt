@@ -1,4 +1,4 @@
-Need for Speed: High Stakes - native Windows port, v1.0.2
+Need for Speed: High Stakes - native Windows port, v1.0.3
 https://github.com/Buyukcaglar/nfs4
 
 This program is made from a translation of the game's own program. It contains none of the game's
@@ -14,6 +14,10 @@ free Modern Patch v0.1.0 by VEG (https://veg.by).
    The game folder is then C:\NFS4\<release name>\game.
 
    The program checks that the folder's nfs4.exe is the Modern Patch's and says so if it is not.
+
+   Official add-on cars (not included) go into the game folder with the same script, from a .7z, a .zip
+   or a folder; the game lists them at its next start:
+       python import_disc.py cars "D:\downloads\cars.7z" --game "C:\NFS4\<release name>\game"
 
 2. START THE GAME
 

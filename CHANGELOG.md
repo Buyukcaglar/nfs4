@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.0.3: 2026-12-25
+
+- **Official add-on cars** ([#5](https://github.com/Buyukcaglar/nfs4/issues/5)): `import_disc.py cars` puts
+  them into the game folder from an archive or a folder, and the game lists them at its next start.
+- **No more quitting as a race starts**: now and then the game ended there with "Timer problem-exiting!"
+  in its log, on any platform ([#4](https://github.com/Buyukcaglar/nfs4/issues/4) shows it on Windows).
+
 ## 1.0.2: 2026-12-24
 
 - **Start in full screen** ([#3](https://github.com/Buyukcaglar/nfs4/issues/3), Windows):

@@ -481,7 +481,23 @@ API(WaitForMultipleObjectsEx) {
     r = wait_objects(c, n, objs, ARG(2) != 0, ARG(3));
     RET(5, r);
 }
-void rt_sleep(Cpu *c, uint32_t ms) { if (!ms) rt_yield(c); else block(c, W_SLEEP, ms); }
+
+/* The race's first pass (0x51c6d0) sleeps 32 ms if its clock (0x6813b0) still stands at 0, and gives the game up
+ * ("Timer problem-exiting!", issue #4) if that did not start it. The clock is started just before (0x520fe6) and
+ * needs two ticks of the 128 Hz timer. In Windows the timer's threads run whatever the others do; here a thread
+ * that keeps the run token (a slow file read, say) can use the 32 ms up. So wait on until the clock runs. */
+static void race_clock_wait(Cpu *c, uint32_t ms) {
+    uint32_t more = 0, t0;
+    block(c, W_SLEEP, ms);
+    for (t0 = plat_ticks_ms(); (int32_t)LD32(0x6813b0u) <= 0 && more < 2000; more = plat_ticks_ms() - t0) block(c, W_SLEEP, 1);
+    if (more) rt_log("sched: the race clock came %u ms late%s", more, (int32_t)LD32(0x6813b0u) > 0 ? "" : ": it stands still");
+}
+
+void rt_sleep(Cpu *c, uint32_t ms) {
+    if (!ms) rt_yield(c);
+    else if (ms == 32 && LD32(c->r[4]) == 0x51c735u) race_clock_wait(c, ms);
+    else block(c, W_SLEEP, ms);
+}
 
 API(SleepEx) {
     uint32_t ms = ARG(0);

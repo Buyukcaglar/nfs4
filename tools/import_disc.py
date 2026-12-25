@@ -4,6 +4,7 @@ usage:
   python -I tools/import_disc.py import <src>... [--name SHORT] [--language LANG] [--keep-image] [--replace]
                                         [--patch PATCH] [--out DIR]
   python -I tools/import_disc.py compare <game folder> [--ref DIR]       (default ref: _work/game)
+  python -I tools/import_disc.py cars <src>... --game <game folder> [--replace]
   python -I tools/import_disc.py language <game folder> <english|british|german|french|spanish|italian|swedish>
 
 <src> is a .7z holding a BIN/CUE (or an ISO), a .cue, a .bin, a CloneCD .ccd or .img, an .iso, or a folder
@@ -14,6 +15,12 @@ release name, e.g. "usa_en-es_oem"; --name overrides it):
   game/         the playable folder: the disc's data + savedata with the Modern Patch's files on top, and
                 nfs4.ini with Language=<--language, default english>
   edition.json  what the disc is: source, track mode, volume, languages (text, speech), files
+
+cars puts add-on cars into a game folder that is there already. <src> is an archive (.7z, .zip, .rar as far as
+the unpacker reads it) or a folder: either laid out as the game folder (Data/..., SaveData/Cars/...), at any
+depth, or single car folders, each with its car.viv. EA's old .exe installers are tried as archives, never run;
+not every kind can be read. Files of the game itself are kept (--replace overwrites them). The game finds the
+cars by itself at its next start.
 
 The data is read, never run: nothing from the disc or the archive is executed, the archive is only unpacked
 into the edition's own empty folder, and every name taken from the disc is checked before it becomes a path.
@@ -34,6 +41,8 @@ import shutil
 import struct
 import subprocess
 import sys
+import tempfile
+import zipfile
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 WORK = os.path.join(ROOT, '_work')
@@ -290,6 +299,115 @@ def assemble(data, game, language, patch=PATCH):
     set_ini(os.path.join(game, 'nfs4.ini'), Language=language)
 
 
+CAR_DIRS = ('data/cars/', 'data/feart/vidwall/', 'data/showcase/', 'savedata/cars/')
+CAR_EXT = ('.viv', '.qfs', '.fsh', '.bnk')
+
+
+def car_target(rel, car_dirs):
+    """Where a file of an add-on goes in the game folder (lower case, '/'), or None: not a car's file"""
+    parts = [p for p in rel.replace(os.sep, '/').lower().split('/') if p]
+    if not parts[-1].endswith(CAR_EXT):
+        return None
+    for i, p in enumerate(parts):
+        t = '/'.join(parts[i:])
+        if p in ('data', 'savedata') and t.startswith(CAR_DIRS):
+            return t
+    folder = '/'.join(parts[:-1])
+    if folder in car_dirs:                           # a car folder on its own: as the game's downloaded cars
+        return 'savedata/cars/%s/%s' % (parts[-2], parts[-1])
+    return None
+
+
+def viv_ok(path):
+    """Whether a .viv archive is whole: its magic, and every entry inside the file"""
+    d = open(path, 'rb').read()
+    if d[:4] != b'BIGF' or len(d) < 16:
+        return False
+    o = 16
+    for _ in range(struct.unpack('>I', d[8:12])[0]):
+        e = d.find(b'\0', o + 8)
+        if e < 0 or sum(struct.unpack('>II', d[o:o + 8])) > len(d):
+            return False
+        o = e + 1
+    return True
+
+
+def unpack_cars(src, out):
+    """Unpacks an archive (or an installer that is one) into the empty folder out; nothing in it is run"""
+    os.makedirs(out)
+    if zipfile.is_zipfile(src):                      # a .zip, also behind a self-extractor's program
+        with zipfile.ZipFile(src) as z:
+            z.extractall(out)                        # drops drive letters, roots and '..'
+        return
+    try:
+        unpack(src, out)
+    except SystemExit:
+        if not src.lower().endswith('.exe'):
+            raise
+        raise SystemExit('%s is an installer of a kind this script cannot read. Unpack or install it another way and '
+                         'give the folder with its car.viv' % src)
+
+
+def add_cars(srcs, game, replace=False):
+    for need in ('nfs4.exe', 'data', 'savedata'):
+        if not os.path.exists(os.path.join(game, need)):
+            raise SystemExit('not a game folder (no %s): %s' % (need, game))
+    have = {}                                        # the game folder's own spelling of its files
+    for dp, dn, fn in os.walk(game):
+        for f in fn:
+            r = os.path.relpath(os.path.join(dp, f), game).replace(os.sep, '/')
+            have[r.lower()] = r
+    added, same, kept, bad = [], 0, [], []
+    with tempfile.TemporaryDirectory(prefix='nfs4_cars_') as tmp:
+        for n, src in enumerate(srcs):
+            root = os.path.abspath(src)
+            if os.path.isfile(root):
+                root = os.path.join(tmp, str(n))
+                unpack_cars(os.path.abspath(src), root)
+            elif not os.path.isdir(root):
+                raise SystemExit('not found: ' + src)
+            base = os.path.dirname(root)             # so that a car folder given itself keeps its name
+            files = [os.path.relpath(os.path.join(dp, f), base) for dp, dn, fn in os.walk(root) for f in sorted(fn)]
+            car_dirs = {os.path.dirname(f).replace(os.sep, '/').lower() for f in files if os.path.basename(f).lower() == 'car.viv'}
+            found = 0
+            for rel in files:
+                dst = car_target(rel, car_dirs)
+                if not dst:
+                    continue
+                found += 1
+                if not all(re.fullmatch(r'[a-z0-9_ .-]+', p) and p.strip('.') for p in dst.split('/')):
+                    bad.append(dst)
+                    continue
+                path = os.path.join(base, rel)
+                if dst.endswith('.viv') and not viv_ok(path):
+                    bad.append(dst)
+                    continue
+                to = os.path.join(game, *have.get(dst, dst).split('/'))
+                if os.path.isfile(to):
+                    if sha256(to) == sha256(path):
+                        same += 1
+                        continue
+                    if not replace:
+                        kept.append(dst)
+                        continue
+                os.makedirs(os.path.dirname(to), exist_ok=True)
+                shutil.copyfile(path, to + '.part')  # whole or not at all
+                os.replace(to + '.part', to)
+                have.setdefault(dst, dst)
+                added.append(dst)
+            if not found:
+                raise SystemExit('no add-on cars in ' + src)
+    cars = sorted({d.split('/')[2] for d in added if d.endswith('/car.viv')})
+    print('%d files added, %d were there already' % (len(added), same))
+    print('new cars: %s' % (', '.join(cars) or 'none'))
+    for d in kept:
+        print('kept the file that was there: %s (--replace overwrites it)' % d)
+    for d in bad:
+        print('NOT added, damaged or a name the game cannot use: %s' % d)
+    if bad:
+        sys.exit(1)
+
+
 def set_ini(path, **kv):
     """Sets keys in nfs4.ini, written as _work/game's: LF line ends, no final line end."""
     lines = open(path, encoding='latin1').read().splitlines()
@@ -423,6 +541,10 @@ def main():
     p.add_argument('--replace', action='store_true')
     p.add_argument('--patch', default=PATCH, help='Modern Patch v0.1.0: .7z or folder (default _work/patch)')
     p.add_argument('--out', default=EDITIONS, help='folder for the editions (default _work/editions)')
+    p = sub.add_parser('cars')
+    p.add_argument('src', nargs='+')
+    p.add_argument('--game', required=True, help='the game folder (nfs4.exe, data, savedata)')
+    p.add_argument('--replace', action='store_true')
     p = sub.add_parser('compare')
     p.add_argument('game')
     p.add_argument('--ref', default=REF_GAME)
@@ -432,6 +554,9 @@ def main():
     a = ap.parse_args()
     if a.cmd == 'compare':
         compare(a.game, a.ref)
+        return
+    if a.cmd == 'cars':
+        add_cars(a.src, os.path.abspath(a.game), a.replace)
         return
     if a.cmd == 'language':
         if not os.path.isfile(os.path.join(a.game, 'nfs4.ini')):

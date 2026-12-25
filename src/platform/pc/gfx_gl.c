@@ -351,8 +351,8 @@ static void maybe_shot(void) {
                    (unsigned)native_split_back, (unsigned)native_split_busy);
         native_split_calls = native_split_points = native_whole_points = native_split_back = native_split_busy = 0;
     }
-    static uint32_t t0, done;           /* entries ending in s are seconds after the first frame */
-    uint32_t now = SDL_GetTicks(), i = 0;
+    static uint32_t t0, done;           /* entries ending in s are seconds after the first frame, on the key script's clock */
+    uint32_t now = x86_det || rt_fixclock ? rt_guest_ms() : SDL_GetTicks(), i = 0;
     if (frame == 1) t0 = now;
     while (e && *e) {
         char *end;

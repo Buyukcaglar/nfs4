@@ -1,7 +1,7 @@
-Need for Speed: High Stakes - native PS Vita port, v1.0.2
+Need for Speed: High Stakes - native PS Vita port, v1.0.3
 https://github.com/Buyukcaglar/nfs4
 
-NFS4-v1.0.2-PSVita-nodata.vpk is the program only. It is made from a translation of the game's own
+NFS4-v1.0.3-PSVita-nodata.vpk is the program only. It is made from a translation of the game's own
 program and contains none of the game's data: you need your own copy of Need for Speed: High Stakes
 (or Road Challenge) on a PC disc and the free Modern Patch v0.1.0 by VEG (https://veg.by).
 
@@ -19,6 +19,8 @@ NEEDS: a PS Vita or PlayStation TV with HENkaku/Enso and VitaShell, about 550 MB
    ux0:data/NFS4/GAME/ :
        nfs4.exe   nfs4.ini   data   savedata
    (about 500 MB). Updating the package later keeps them.
+   Official add-on cars: add them to the game folder on the PC (import_disc.py cars, see the README on
+   the project page), then copy data and savedata again.
 
    The first start compiles the shaders on the Vita if the build carries none; that needs
    ur0:data/libshacccg.suprx (the usual ShaRKF00D install).

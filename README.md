@@ -48,9 +48,9 @@ Each release file comes with a short guide:
 
 | Platform | File | Guide |
 |---|---|---|
-| Windows | `NFS4-v1.0.2-Windows-x64.zip` | `README.txt` inside |
-| PS3 | `NFS4-v1.0.2-PS3-NFS400001-nodata.pkg` | `README-PS3.txt` |
-| PS Vita | `NFS4-v1.0.2-PSVita-nodata.vpk` | `README-PSVita.txt` |
+| Windows | `NFS4-v1.0.3-Windows-x64.zip` | `README.txt` inside |
+| PS3 | `NFS4-v1.0.3-PS3-NFS400001-nodata.pkg` | `README-PS3.txt` |
+| PS Vita | `NFS4-v1.0.3-PSVita-nodata.vpk` | `README-PSVita.txt` |
 
 In short, every platform needs a **game folder**: the game with the Modern Patch v0.1.0 applied.
 
@@ -68,6 +68,23 @@ In short, every platform needs a **game folder**: the game with the Modern Patch
    - **PS3:** copy `nfs4.exe`, `nfs4.ini`, `data` and `savedata` from the game folder to
      `/dev_hdd0/game/NFS400001/USRDIR/GAME/`.
    - **PS Vita:** copy the same four to `ux0:data/NFS4/GAME/`.
+
+### Add-on cars
+
+The official add-on cars (Aston Martin DB7, BMW M Coupe and M Roadster, Ferrari 360 Modena, Jaguar XJR-15,
+Lister Storm and the cars of the Australian and Japanese releases) work too. They are not included. Put them into
+the game folder with the same script:
+
+```
+python import_disc.py cars "D:\downloads\cars.7z" --game "C:\NFS4\<release name>\game"
+```
+
+- It takes a `.7z` or `.zip`, or a folder: laid out as the game's own (`Data`, `SaveData\Cars`), or car
+  folders that each hold a `car.viv`. Of EA's old `.exe` installers it can open only those that are
+  ordinary archives; it never runs them.
+- The game's own files stay as they are, and a second run changes nothing.
+- The cars are in the game's car list at the next start. On PS3 and PS Vita, copy `data` and `savedata` to
+  the console again after that.
 
 ## Controls
 

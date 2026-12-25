@@ -1,7 +1,7 @@
-Need for Speed: High Stakes - native PlayStation 3 port, v1.0.2
+Need for Speed: High Stakes - native PlayStation 3 port, v1.0.3
 https://github.com/Buyukcaglar/nfs4
 
-NFS4-v1.0.2-PS3-NFS400001-nodata.pkg is the program only. It is made from a translation of the game's
+NFS4-v1.0.3-PS3-NFS400001-nodata.pkg is the program only. It is made from a translation of the game's
 own program and contains none of the game's data: you need your own copy of Need for Speed: High
 Stakes (or Road Challenge) on a PC disc and the free Modern Patch v0.1.0 by VEG (https://veg.by).
 
@@ -20,6 +20,8 @@ example webMAN's, or a USB stick and a file manager).
    /dev_hdd0/game/NFS400001/USRDIR/GAME/ :
        nfs4.exe   nfs4.ini   data   savedata
    (about 500 MB). Updating the package later keeps them.
+   Official add-on cars: add them to the game folder on the PC (import_disc.py cars, see the README on
+   the project page), then copy data and savedata again.
 
 3. CONTROLS (DUALSHOCK 3)
 

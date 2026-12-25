@@ -220,6 +220,30 @@ static uint32_t pad_buttons(const Dev *d) {
     if (waiting) b &= ~((1u << PAD_L2) | (1u << PAD_R2)) | g_pads[d->pad].wheel_lr;
     return b;
 }
+/* PC: a shifter's lever in gear, or a switch, is a joystick button that stays down. The Controllers screen opens only
+ * once no button is down (0x479b20, without a time limit: it hung with a lever in gear, NFS3's #28), and the remap
+ * prompt takes the lowest button that is down. So those reads leave out every button already down for HELD_MS. */
+#if PAD_EXTRA
+#define HELD_MS 1000u
+static uint32_t g_held_ext, g_held_btn, g_ext_since[32], g_btn_since[32];
+static int g_hide_held;                 /* this joystick read leaves them out */
+static uint32_t held_of(uint32_t now_down, uint32_t *since, uint32_t *was) {
+    uint32_t t = plat_ticks_ms(), held = 0;
+    int i;
+    for (i = 0; i < 32; i++) {
+        if (!((now_down >> i) & 1)) continue;
+        if (!((*was >> i) & 1)) since[i] = t;
+        else if (t - since[i] >= HELD_MS) held |= 1u << i;
+    }
+    *was = now_down;
+    return held;
+}
+static void held_buttons(const InputPad *p) {
+    static uint32_t was_ext, was_btn;
+    g_held_ext = held_of(p->ext, g_ext_since, &was_ext);
+    g_held_btn = held_of(p->buttons, g_btn_since, &was_btn);
+}
+#endif
 /* A wheel's extra buttons (the paddles, the shifter's gears...) are joystick buttons of their own, so
  * each can be bound. By default some also work as a pad button (the paddles shift as triangle and
  * square do): that holds until the game has the extra button itself bound to something, and not in the
@@ -317,6 +341,9 @@ static uint32_t obj_value(Dev *d, int i) {
     case O_AXIS: return (uint32_t)axis_value(d, o.index);
     case O_POV: return pov_value(d);
     default:
+#if PAD_EXTRA
+        if (g_hide_held && d->pad == 0 && ((o.index >= PAD_COUNT ? g_held_ext >> (o.index - PAD_COUNT) : g_held_btn >> o.index) & 1)) return 0;
+#endif
         if (o.index >= PAD_COUNT) return ((g_pads[d->pad].ext >> (o.index - PAD_COUNT)) & 1) ? 0x80 : 0;
         return ((pad_buttons(d) >> o.index) & 1) ? 0x80 : 0;
     }
@@ -366,6 +393,9 @@ static void pump_key_msgs(void) {
     InputPad pad;
     while (input_key_msg(&dik, &down)) win_post_key(dik, down);
     input_poll(keys, &pad);
+#if PAD_EXTRA
+    held_buttons(&pad);
+#endif
     ext_buttons(&pad);
     replay_panel(pad.buttons, keys);
     if (pad.buttons != last) {
@@ -466,6 +496,9 @@ static void sample(void) {
     static int select_was;
     int sel;
     input_poll(g_keys, &g_pad);
+#if PAD_EXTRA
+    held_buttons(&g_pad);
+#endif
     ext_buttons(&g_pad);
     {   /* player 2's pad: read while the game has its joystick in use, which also takes that pad
          * out of player 1's */
@@ -950,6 +983,9 @@ API(dev_GetDeviceState) {
     {   /* the remap prompt reading (see g_remap_ms): the reader's frame holds the prompt's return address */
         uint32_t r = LD32(ESP + REMAP_RET_OFF);
         if (REMAP_RET_A && (r == REMAP_RET_A || r == REMAP_RET_B)) { g_remap_ms = plat_ticks_ms(); g_remap_seen = 1; }
+#if PAD_EXTRA
+        g_hide_held = r == REMAP_RET_A || r == REMAP_RET_B || r == RELEASE_RET;
+#endif
     }
     if (!d) RET(3, DIERR_INVALIDPARAM);
     if (!d->acquired) RET(3, DIERR_NOTACQUIRED);
@@ -965,6 +1001,9 @@ API(dev_GetDeviceState) {
         if (o.kind == O_AXIS || o.kind == O_POV) { if (d->fmt_ofs[k] + 4 <= size) ST32(out + d->fmt_ofs[k], v); }
         else if (d->fmt_ofs[k] < size) ST8(out + d->fmt_ofs[k], (uint8_t)v);
     }
+#if PAD_EXTRA
+    g_hide_held = 0;
+#endif
     RET(3, DI_OK);
 }
 API(dev_GetDeviceData) {
@@ -1240,3 +1279,58 @@ const HleEntry hle_dinput[] = {
     {"DINPUT", "DirectInputCreateA", d_DirectInputCreateA},
     {NULL, NULL, NULL}
 };
+
+/* ---- H-shifter (#6) ------------------------------------------------------------------ */
+/* The game only shifts one gear up or down at a time. rt_input_tick runs as a tick's input record goes out, to this
+ * race, its replay and the other players of a network game (X86_ENTER_HOOK, x86_trace.h; the record: game_addrs.h).
+ * While the shifter's lever is in another gear than the car, it puts presses of shift up or shift down into the
+ * record, one gear each, until they agree, so a race recorded this way replays like any other. The lever between
+ * gears leaves the car in its gear (the way through neutral takes a moment on every shift).
+ * The record has room for one action at a time, and the game takes one only after a tick with none. So the player's
+ * own actions (lights, camera, reset...) go out here as one press each, never lost and never twice.
+ * A press that did nothing is sent again after half a second, or an eighth out of neutral: the game takes none
+ * before the start signal, and the car should leave with the others.
+ * With a manual gearbox the game puts a slow car back in 3rd (0x4fe7a0): the lever waits there until the car is a
+ * little faster than that, or the two would shift against each other several times a second. */
+#if PAD_EXTRA
+static int shifter_bound(uint32_t ext) {     /* one of the shifter's buttons has a job of its own in the game */
+    uint32_t tab = LD32(BIND_SPLIT) == 1 ? BIND_TAB_SPLIT : BIND_TAB, k;
+    for (k = 0; k < BIND_N; k++) {
+        uint32_t b = LD32(tab + 4u * k), n = b >> 8 & 0xFFu;
+        if ((b & 0xF00000FFu) == 2u && n >= PAD_COUNT && n < PAD_COUNT + PAD_EXTRA && (ext >> (n - PAD_COUNT) & 1)) return 1;
+    }
+    return 0;
+}
+void rt_input_tick(void) {
+    static int on, wait, last_lever;
+    static uint32_t from, out, user, pending;       /* the last action sent, the player's last one, his next one */
+    uint32_t car, specs, n, gear, want, ext, b = LD8(TICK_BUTTONS), act = b & 15u;
+    int lever;
+    if (x86_det || !input_gear(&lever, &ext)) { on = 0; return; }
+    if (LD32(PANEL_MODE) == 2 || LD32(PANEL_MODE) == 3 || LD32(PANEL_BLOCKED) || LD32(MENU_IN_RACE)) { on = 0; return; }
+    n = LD32(BIND_SPLIT) == 1 ? 0 : LD32(LOCAL_PLAYER);
+    if (n > 7u) { on = 0; return; }
+    car = LD32(CARS_HUMAN + 4u * n);
+    if (car < 0x10000u || LD32(car + CAR_DRIVER) > 7u || (specs = LD32(car + CAR_SPECS)) < 0x10000u) { on = 0; return; }
+    if (LD32(PLAYER_AUTO + PLAYER_SIZE * LD32(car + CAR_DRIVER)) == 1 || shifter_bound(ext)) { on = 0; return; }
+    n = LD32(specs + SPECS_GEARS);
+    if (n < 3 || n > 12) { on = 0; return; }
+    if (!on) { on = 1; wait = 0; pending = 0; user = out = act; last_lever = 0; return; }   /* this tick as it is */
+    gear = LD8(car + CAR_GEAR);
+    want = lever < 0 ? 0 : (uint32_t)lever + 1u;
+    if (want > n - 1u) want = n - 1u;               /* a car with fewer gears: its top one */
+    if (want > 4 && gear <= 4 && LDF32(car + CAR_REV) < 1.03f * (float)(int32_t)LD32(specs + SPECS_SLOW) * LDF32(car + CAR_RATIO)) want = 4;
+    if (lever != last_lever) {
+        if (lever) rt_log("shifter: lever %d, the car in %u of %u (0 R, 1 N, 2 first)", lever, gear, n);
+        last_lever = lever;
+    }
+    if (act && act != user && !(lever && (act == ACT_SHIFT_UP || act == ACT_SHIFT_DOWN))) pending = act;
+    user = act;
+    if (wait && gear != from) wait = 0;             /* it has shifted */
+    if (wait) wait--;
+    if (out) out = 0;
+    else if (pending) { out = pending; pending = 0; }
+    else if (lever && gear != want && !wait) { out = want > gear ? ACT_SHIFT_UP : ACT_SHIFT_DOWN; from = gear; wait = gear == 1 ? 4 : 16; }
+    ST8(TICK_BUTTONS, (b & 0xF0u) | out);
+}
+#endif

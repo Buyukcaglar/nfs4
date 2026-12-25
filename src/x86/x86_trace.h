@@ -17,6 +17,10 @@ void x86_trace_enter(struct Cpu *c, unsigned int addr);   /* the same, as a func
 extern int ps3_run_on;
 void ps3_run_sync(void);
 #define X86_ENTER_HOOK(a) do { if (__builtin_constant_p(a) && (a) == 0x510a00u && ps3_run_on) ps3_run_sync(); } while (0)
+#elif !defined(__vita__)
+/* PC: one tick's input is about to go out (0x4df880): an H-shifter's shifts (dinput.c, #6) */
+void rt_input_tick(void);
+#define X86_ENTER_HOOK(a) do { if (__builtin_constant_p(a) && (a) == 0x4df880u) rt_input_tick(); } while (0)
 #else
 #define X86_ENTER_HOOK(a) ((void)0)
 #endif

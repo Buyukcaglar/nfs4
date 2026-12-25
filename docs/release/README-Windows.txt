@@ -1,4 +1,4 @@
-Need for Speed: High Stakes - native Windows port, v1.0.3
+Need for Speed: High Stakes - native Windows port, v1.0.4
 https://github.com/Buyukcaglar/nfs4
 
 This program is made from a translation of the game's own program. It contains none of the game's
@@ -45,6 +45,13 @@ free Modern Patch v0.1.0 by VEG (https://veg.by).
    it in the wheel's driver); USER\port.txt has wheel_rotation, wheel_lock, wheel_force and
    wheel_invert. Other joysticks (flight sticks, HOTAS) work the same way, and the Controllers menu
    can choose any of their first six axes.
+
+   H-shifters: set Transmission to Manual for the car (Player Car), and the car follows the lever;
+   between gears it stays in the last one. Logitech's shifter on a G29 or G923 (PlayStation version)
+   is found by itself, unless one of its gears is bound in the Controllers menu. For others, set
+   wheel_gears in USER\port.txt to the shifter's wheel button numbers, counted from 0, 1st gear first
+   and reverse last: wheel_gears = 12, 13, 14, 15, 16, 17, 18. wheel_gears = off turns it off. The
+   game shifts one gear at a time, and holds a slow car in 3rd until it is fast enough for 4th.
 
    3D sound: the game's Audio Mode D3D/EAX (Options, Audio; a new USER folder starts with it). The
    sounds the game places in 3D are played around you, on every speaker Windows is set up for

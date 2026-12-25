@@ -127,12 +127,12 @@ python -I tools/vita/build_vita.py --full               (also nfs4_full.vpk, wit
 ## 7. Release files
 
 ```
-python -I tools/release.py --version 1.0.3
+python -I tools/release.py --version 1.0.4
 ```
 
 - **What it builds:** the windowed Windows program, the PS3 package and the Vita package.
-- **What it writes:** `NFS4-v1.0.3-Windows-x64.zip`, `NFS4-v1.0.3-PS3-NFS400001-nodata.pkg`,
-  `NFS4-v1.0.3-PSVita-nodata.vpk`, their READMEs and `SHA256SUMS.txt`, all in `_work/release/v1.0.3`.
+- **What it writes:** `NFS4-v1.0.4-Windows-x64.zip`, `NFS4-v1.0.4-PS3-NFS400001-nodata.pkg`,
+  `NFS4-v1.0.4-PSVita-nodata.vpk`, their READMEs and `SHA256SUMS.txt`, all in `_work/release/v1.0.4`.
 - **Game data:** none of them holds any.
 
 ## 8. Checking a recompiler change

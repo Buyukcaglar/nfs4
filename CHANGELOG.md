@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.0.4: 2026-12-25
+
+- **H-shifter** ([#6](https://github.com/Buyukcaglar/nfs4/issues/6), Windows): with Transmission on Manual
+  the car follows the lever of an H-shifter, reverse included. Logitech's shifter on a G29 or G923
+  (PlayStation version) is found by itself; for others `wheel_gears` in `USER/port.txt` lists the
+  shifter's buttons.
+- **Controllers screen** (Windows): it no longer hangs when opened with a shifter in gear or another
+  button of a wheel or joystick held down, and a new control can be chosen meanwhile.
+
 ## 1.0.3: 2026-12-25
 
 - **Official add-on cars** ([#5](https://github.com/Buyukcaglar/nfs4/issues/5)): `import_disc.py cars` puts

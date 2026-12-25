@@ -39,6 +39,26 @@
 #define BIND_N 19
 #define BIND_TAB 0x7c4724u
 #define BIND_TAB_SPLIT 0x7c4770u
+/* the wait for every joystick button's release before the Controllers screen opens: 0x479b20's read */
+#define RELEASE_RET 0x479b5du
+/* One tick's input, about to be sent by 0x4df880 (dinput.c, an H-shifter): player 1's record is steering, gas,
+ * brake and buttons, a byte each, filled by 0x4df090. The buttons' low four bits are one action's number, 0 for none:
+ * SHIFT_UP and SHIFT_DOWN step the gear by one (0x4df460). 0x4df400 takes a number only after a tick with none. */
+#define TICK_BUTTONS 0x81ac3bu
+#define ACT_SHIFT_UP 3u
+#define ACT_SHIFT_DOWN 4u
+#define LOCAL_PLAYER 0x7c4d24u
+#define MENU_IN_RACE 0x853b2cu         /* not 0, as PANEL_BLOCKED: the race stands still */
+#define PLAYER_AUTO 0x7c4d84u          /* 1: automatic gearbox; one every PLAYER_SIZE bytes, by CAR_DRIVER */
+#define PLAYER_SIZE 112u
+#define CAR_DRIVER 0x1e8u
+#define CAR_GEAR 0x453u                /* byte: 0 R, 1 N, 2 first ... */
+#define CAR_SPECS 0x474u               /* pointer: +SPECS_GEARS their number, R and N too */
+#define SPECS_GEARS 0x0cu
+/* 0x4fe7a0 puts a car in 4th or higher back in 3rd while CAR_REV < SPECS_SLOW (an int) * CAR_RATIO */
+#define SPECS_SLOW 0x178u
+#define CAR_RATIO 0x4a0u
+#define CAR_REV 0x43cu
 /* the name edit (dinput.c, on-screen keyboard), opened by 0x4820f0, its keys in 0x482470 */
 #define EDIT_OPEN 0x726c10u             /* byte: a front-end dialog is open */
 #define EDIT_TYPE 0x726c14u             /* dword: its type, 3 = text edit */

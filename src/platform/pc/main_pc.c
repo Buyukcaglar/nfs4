@@ -169,6 +169,10 @@ int main(int argc, char **argv) {
     /* the window takes the exe's icon (resource 1, CMakeLists.txt) when the build has one */
     SDL_SetHint(SDL_HINT_WINDOWS_INTRESOURCE_ICON, "1");
     SDL_SetHint(SDL_HINT_WINDOWS_INTRESOURCE_ICON_SMALL, "1");
+    {   /* test aid: the PS3's Screen Size option, 16:9 or 4:3 */
+        extern int thrash_screen_shapes;
+        thrash_screen_shapes = getenv("NFS4_TEST_SHAPES") != NULL;
+    }
     if (getenv("NFS4_STALL_DUMP")) SDL_CreateThread(stall_dump, "stall", (void *)getenv("NFS4_STALL_DUMP"));
     thrash_register();
     eacsnd_register();

@@ -124,6 +124,10 @@ int main(void) {
     rt_log("switches: fixclock %d, det %d, prof %d, timers %d, worker %d, parsound %d, SPU vertex jobs %d, native A/B %d, smt_burn %d, API trace %d",
                rt_fixclock, x86_det, rt_prof_on(), rt_prof_timers_on(), thrash_worker_on, rt_par_sound, thrash_vjob != NULL, rt_nat_ab[0] != 0, gfx_smt_burn, g_log_api);
     }
+    {
+        extern int thrash_screen_shapes;
+        thrash_screen_shapes = !x86_det;    /* Options > Graphics > Screen Size: 16:9 or 4:3 (thrash.c) */
+    }
     g_arena_size = 112u * 1024u * 1024u;
     snprintf(g_user_root, sizeof g_user_root, "%s", APP_DIR "/USER");   /* saves survive a reinstall */
     sysUtilRegisterCallback(0, on_sysutil, NULL);

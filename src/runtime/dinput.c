@@ -1285,7 +1285,8 @@ const HleEntry hle_dinput[] = {
  * race, its replay and the other players of a network game (X86_ENTER_HOOK, x86_trace.h; the record: game_addrs.h).
  * While the shifter's lever is in another gear than the car, it puts presses of shift up or shift down into the
  * record, one gear each, until they agree, so a race recorded this way replays like any other. The lever between
- * gears leaves the car in its gear (the way through neutral takes a moment on every shift).
+ * gears leaves the car in its gear for NEUTRAL_TICKS, as every shift passes there, and then means neutral. A shift by
+ * another control ends that: a player who leaves the lever alone and uses the paddles keeps his gears.
  * The record has room for one action at a time, and the game takes one only after a tick with none. So the player's
  * own actions (lights, camera, reset...) go out here as one press each, never lost and never twice.
  * A press that did nothing is sent again after half a second, or an eighth out of neutral: the game takes none
@@ -1301,8 +1302,24 @@ static int shifter_bound(uint32_t ext) {     /* one of the shifter's buttons has
     }
     return 0;
 }
+#define NEUTRAL_TICKS 32u               /* a second */
+/* Tests: NFS4_CARLOG=file writes a line per tick: ms, lever, gear, speed (m/s), CAR_STEER, the cockpit wheel's turn
+ * as last drawn (degrees) */
+static float g_wheel_drawn;
+static void car_log(int lever, uint32_t car) {
+    static FILE *f;
+    static int on = -1;
+    float x, z;
+    if (on < 0) on = getenv("NFS4_CARLOG") && (f = fopen(getenv("NFS4_CARLOG"), "w")) != NULL;
+    if (!on) return;
+    x = LDF32(car + CAR_VEL); z = LDF32(car + CAR_VEL + 8);
+    fprintf(f, "%u,%d,%u,%.2f,%d,%.2f\n", plat_ticks_ms(), lever, LD8(car + CAR_GEAR), (double)sqrtf(x * x + z * z),
+            (int32_t)LD32(car + CAR_STEER), (double)g_wheel_drawn);
+    fflush(f);
+}
 void rt_input_tick(void) {
-    static int on, wait, last_lever;
+    static int on, wait, last_lever, used;          /* used: the lever has been in a gear since the last other shift */
+    static uint32_t idle;                           /* ticks it has been between gears */
     static uint32_t from, out, user, pending;       /* the last action sent, the player's last one, his next one */
     uint32_t car, specs, n, gear, want, ext, b = LD8(TICK_BUTTONS), act = b & 15u;
     int lever;
@@ -1312,12 +1329,16 @@ void rt_input_tick(void) {
     if (n > 7u) { on = 0; return; }
     car = LD32(CARS_HUMAN + 4u * n);
     if (car < 0x10000u || LD32(car + CAR_DRIVER) > 7u || (specs = LD32(car + CAR_SPECS)) < 0x10000u) { on = 0; return; }
+    car_log(lever, car);
     if (LD32(PLAYER_AUTO + PLAYER_SIZE * LD32(car + CAR_DRIVER)) == 1 || shifter_bound(ext)) { on = 0; return; }
     n = LD32(specs + SPECS_GEARS);
     if (n < 3 || n > 12) { on = 0; return; }
-    if (!on) { on = 1; wait = 0; pending = 0; user = out = act; last_lever = 0; return; }   /* this tick as it is */
+    if (!on) { on = 1; wait = 0; pending = 0; idle = 0; user = out = act; last_lever = 0; return; }   /* this tick as it is */
     gear = LD8(car + CAR_GEAR);
-    want = lever < 0 ? 0 : (uint32_t)lever + 1u;
+    if (lever) { used = 1; idle = 0; }
+    else if (act == ACT_SHIFT_UP || act == ACT_SHIFT_DOWN) used = 0;
+    else if (used && idle < NEUTRAL_TICKS && ++idle == NEUTRAL_TICKS) rt_log("shifter: between gears, the car in %u: to neutral", gear);
+    want = lever < 0 ? 0 : (uint32_t)lever + 1u;    /* between gears: 1, neutral */
     if (want > n - 1u) want = n - 1u;               /* a car with fewer gears: its top one */
     if (want > 4 && gear <= 4 && LDF32(car + CAR_REV) < 1.03f * (float)(int32_t)LD32(specs + SPECS_SLOW) * LDF32(car + CAR_RATIO)) want = 4;
     if (lever != last_lever) {
@@ -1330,7 +1351,28 @@ void rt_input_tick(void) {
     if (wait) wait--;
     if (out) out = 0;
     else if (pending) { out = pending; pending = 0; }
-    else if (lever && gear != want && !wait) { out = want > gear ? ACT_SHIFT_UP : ACT_SHIFT_DOWN; from = gear; wait = gear == 1 ? 4 : 16; }
+    else if ((lever || (used && idle == NEUTRAL_TICKS)) && gear != want && !wait) { out = want > gear ? ACT_SHIFT_UP : ACT_SHIFT_DOWN; from = gear; wait = gear == 1 ? 4 : 16; }
     ST8(TICK_BUTTONS, (b & 0xF0u) | out);
+}
+
+/* ---- the cockpit's steering wheel (#7) ------------------------------------------------ */
+/* port.txt wheel_animation: how far it turns lock to lock, in degrees. game (0): as the game has it; lock: as the
+ * player's own wheel does at the game's full lock. */
+static float wheel_animation(void) {
+    static int deg = -1;
+    if (deg < 0) {
+        const char *v = rt_cfg_str("wheel_animation", "game");
+        int lock = rt_cfg_int("wheel_lock", 270), rot = rt_cfg_int("wheel_rotation", 0);
+        deg = !strcmp(v, "lock") ? (rot >= 40 && rot < lock ? rot : lock) : atoi(v);
+        deg = deg < 40 ? 0 : deg > 1800 ? 1800 : deg;
+        if (deg) rt_log("input: the cockpit's steering wheel turns %d degrees lock to lock", deg);
+    }
+    return (float)deg;
+}
+void rt_wheel_turn(Cpu *c) {            /* as 0x546d10 is entered: its argument is the turn, 1 = all the way round */
+    float deg;
+    if (LD32(ESP) != WHEEL_TURN_RET) return;
+    if ((deg = wheel_animation()) > 0) STF32(ESP + 4u, LDF32(ESP + 4u) / WHEEL_TURN_FULL * deg / 720.0f);
+    g_wheel_drawn = LDF32(ESP + 4u) * -360.0f;
 }
 #endif

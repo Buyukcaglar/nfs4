@@ -606,7 +606,7 @@ static void scissor(int x0, int y0, int x1, int y1) {
     rsxSetScissor(ctx, (u16)x0, (u16)y0, (u16)(x1 - x0), (u16)(y1 - y0));
 }
 
-void gfx_target(uint32_t w, uint32_t h, float sc, float ox, float oy) {
+void gfx_target(uint32_t w, uint32_t h, float scx, float sc, float ox, float oy) {
     if (pending) wait_label();          /* queued work still uses the old surface */
     if (w && w <= disp_w && h <= disp_h) {
         u32 p = (w * 4u + 63u) & ~63u;
@@ -618,7 +618,7 @@ void gfx_target(uint32_t w, uint32_t h, float sc, float ox, float oy) {
         }
         tw = w; th = h; t_pitch = p; t_off = s_off; t_depth = s_depth; t_mem = s_mem;
         out_x = (u32)(ox + 0.5f); out_y = (u32)(oy + 0.5f);
-        out_w = (u32)((float)w * sc + 0.5f); out_h = (u32)((float)h * sc + 0.5f);
+        out_w = (u32)((float)w * scx + 0.5f); out_h = (u32)((float)h * sc + 0.5f);
         if (out_x + out_w > disp_w) out_w = disp_w - out_x;
         if (out_y + out_h > disp_h) out_h = disp_h - out_y;
         small = 1;

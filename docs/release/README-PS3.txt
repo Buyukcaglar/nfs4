@@ -1,7 +1,7 @@
-Need for Speed: High Stakes - native PlayStation 3 port, v1.0.4
+Need for Speed: High Stakes - native PlayStation 3 port, v1.0.5
 https://github.com/Buyukcaglar/nfs4
 
-NFS4-v1.0.4-PS3-NFS400001-nodata.pkg is the program only. It is made from a translation of the game's
+NFS4-v1.0.5-PS3-NFS400001-nodata.pkg is the program only. It is made from a translation of the game's
 own program and contains none of the game's data: you need your own copy of Need for Speed: High
 Stakes (or Road Challenge) on a PC disc and the free Modern Patch v0.1.0 by VEG (https://veg.by).
 
@@ -39,6 +39,9 @@ example webMAN's, or a USB stick and a file manager).
 
    - The race runs at 1920x1080 in widescreen (the view widens, the HUD keeps its shape), with the
      game's graphics options at their highest.
+   - 4:3 TV: set Options > Graphics > Screen Size to 4:3. The race, menus and films then keep their
+     proportions: at 480 or 576 lines the picture fills the screen; at 720p and 1080p, whose signal is
+     always 16:9, it is the middle of it with black borders at the sides.
    - Saves and the log (nfs4.log) are in /dev_hdd0/game/NFS400001/USRDIR/USER.
    - Quit to System returns to the XMB.
    - Port options (anti-aliasing, filtering, rumble strength, Logitech wheels) are in USER/port.txt,

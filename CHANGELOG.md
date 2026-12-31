@@ -1,5 +1,20 @@
 # Changelog
 
+## 1.0.5: 2026-12-31
+
+- **Force feedback no longer pulls to one side on rough ground** ([#7](https://github.com/Buyukcaglar/nfs4/issues/7), Windows): on gravel, wood
+  and cobblestone the vibration could turn into a steady pull with some wheels' drivers, because the port kept
+  sending it again while it played. It is now sent only when it changes, and always plays whole cycles.
+- **The cockpit's steering wheel** ([#7](https://github.com/Buyukcaglar/nfs4/issues/7), Windows): `wheel_animation` in
+  `USER/port.txt` sets how far it turns: `lock` as far as your own wheel at the game's full lock, or a
+  number of degrees lock to lock. The default, `game`, is the original's 84 degrees.
+- **Neutral with an H-shifter** ([#6](https://github.com/Buyukcaglar/nfs4/issues/6), Windows): the lever left between gears for a second puts the
+  car in neutral; a quicker shift goes straight to the next gear.
+- **`wheel_rotation` for every wheel** (Windows): it had no effect on a wheel that Windows' game controller
+  list does not know as one, such as the PXN V99.
+- **4:3 picture** (PS3): Options > Graphics > Screen Size chooses 16:9 or 4:3 (`aspect` in
+  `USER/port.txt`). At 480 and 576 lines 4:3 fills the screen; at 720p and 1080p it stands in the middle.
+
 ## 1.0.4: 2026-12-25
 
 - **H-shifter** ([#6](https://github.com/Buyukcaglar/nfs4/issues/6), Windows): with Transmission on Manual

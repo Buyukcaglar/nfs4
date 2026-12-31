@@ -18,9 +18,14 @@ extern int ps3_run_on;
 void ps3_run_sync(void);
 #define X86_ENTER_HOOK(a) do { if (__builtin_constant_p(a) && (a) == 0x510a00u && ps3_run_on) ps3_run_sync(); } while (0)
 #elif !defined(__vita__)
-/* PC: one tick's input is about to go out (0x4df880): an H-shifter's shifts (dinput.c, #6) */
+/* PC: one tick's input is about to go out (0x4df880): an H-shifter's shifts (dinput.c, #6); a turn about the
+ * z axis is made into a matrix (0x546d10): the cockpit's steering wheel is one of them (dinput.c, #7) */
 void rt_input_tick(void);
-#define X86_ENTER_HOOK(a) do { if (__builtin_constant_p(a) && (a) == 0x4df880u) rt_input_tick(); } while (0)
+void rt_wheel_turn(struct Cpu *c);
+#define X86_ENTER_HOOK(a) do {                                                             \
+        if (__builtin_constant_p(a) && (a) == 0x4df880u) rt_input_tick();                  \
+        if (__builtin_constant_p(a) && (a) == 0x546d10u) rt_wheel_turn(c);                 \
+    } while (0)
 #else
 #define X86_ENTER_HOOK(a) ((void)0)
 #endif

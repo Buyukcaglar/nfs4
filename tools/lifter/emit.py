@@ -32,6 +32,8 @@ NATIVE = {
     0x539f80,   # race camera view
     0x4d0550,   # HUD panel layout
     0x4d09b0,   # starting lights
+    0x487810,   # resolution list (the TV shapes)
+    0x4c2440,   # default graphics settings (Wide Screen off)
 }
 
 C_, P_, A_, Z_, S_, O_ = 1, 2, 4, 8, 16, 32

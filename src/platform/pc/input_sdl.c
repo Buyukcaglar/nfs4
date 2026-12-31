@@ -4,6 +4,7 @@
  * Events arrive on the render thread (gfx_gl.c owns the window); the game reads the state from
  * its own threads, so everything here is under one mutex. */
 #include <SDL2/SDL.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -23,7 +24,8 @@ static int g_script_loaded;
  *              the game's full lock (#17), whatever its driver sets. wheel_rotation, when given above
  *              wheel_lock (default 270), is how far the driver lets it turn lock to lock (900 for
  *              example), and the game's full lock is then at wheel_lock degrees.
- *              A joystick that is not a wheel steers with its whole axis.
+ *              A joystick that is not a wheel steers with its whole axis, unless wheel_rotation is given (a
+ *              wheel SDL does not know as one: PXN's V99).
  *   pedals     an axis whose first reported value is at one end of its range is a pedal; in axis
  *              order the first is the accelerator and the second the brake (Logitech and most others:
  *              Y and Rz). A wheel SDL also maps as a game controller (an XInput wheel, say) takes its
@@ -239,6 +241,36 @@ int input_gear(int *gear, uint32_t *ext) {
     return r;
 }
 
+/* Tests: NFS4_FFSIM=file gives the test wheel force feedback that is only written down, a line per call to the
+ * driver, for tools/tests/ff_sim.py to work out the force a wheel makes of them; NFS4_FFSIM_CONST=1: a wheel that
+ * knows only the constant force. */
+static FILE *g_ffsim;
+static const char *const ffsim_what[] = {"new", "update", "run", "stop"};
+static void ffsim(int what, int k, const SDL_HapticEffect *e) {
+    static const SDL_HapticEffect none;
+    if (!e) e = &none;
+    if (e->type == SDL_HAPTIC_CONSTANT)
+        fprintf(g_ffsim, "%u,%s,%d,constant,%d,0,0,0,%d\n", plat_ticks_ms(), ffsim_what[what], k, e->constant.level, (int)e->constant.length);
+    else if (e->type == SDL_HAPTIC_SPRING)
+        fprintf(g_ffsim, "%u,%s,%d,spring,%d,%d,%d,0,%d\n", plat_ticks_ms(), ffsim_what[what], k, e->condition.center[0],
+                e->condition.right_coeff[0], e->condition.left_coeff[0], (int)e->condition.length);
+    else
+        fprintf(g_ffsim, "%u,%s,%d,%s,%d,%d,%d,%d,%d\n", plat_ticks_ms(), ffsim_what[what], k,
+                e->type == SDL_HAPTIC_SINE ? "sine" : e->type == SDL_HAPTIC_TRIANGLE ? "triangle" : "-",
+                e->periodic.magnitude, e->periodic.period, e->periodic.phase, e->periodic.offset, (int)e->periodic.length);
+    fflush(g_ffsim);
+}
+static int hx_new(int k, SDL_HapticEffect *e) {
+    if (!g_ffsim) return SDL_HapticNewEffect(g_haptic, e);
+    ffsim(0, k, e);
+    return k;
+}
+static void hx_update(int k, SDL_HapticEffect *e) {
+    if (g_ffsim) ffsim(1, k, e); else SDL_HapticUpdateEffect(g_haptic, g_haptic_fx[k], e);
+}
+static void hx_run(int k) { if (g_ffsim) ffsim(2, k, NULL); else SDL_HapticRunEffect(g_haptic, g_haptic_fx[k], 1); }
+static void hx_stop(int k) { if (g_ffsim) ffsim(3, k, NULL); else SDL_HapticStopEffect(g_haptic, g_haptic_fx[k]); }
+
 static void haptic_close(void) {         /* under g_m */
     int k;
     if (!g_haptic) return;
@@ -333,7 +365,7 @@ static void wheel_open(int index) {      /* under g_m */
     if ((axis_cfg = rt_cfg_int("wheel_gas", -1)) >= 0 && axis_cfg < n) g_wheel_cfg_gas = axis_cfg;
     if ((axis_cfg = rt_cfg_int("wheel_brake", -1)) >= 0 && axis_cfg < n) g_wheel_cfg_brake = axis_cfg;
     g_wheel_scale = 1.0f;
-    if (g_wheel_is_wheel) {
+    if (g_wheel_is_wheel || rt_cfg_int("wheel_rotation", 0) >= 40) {   /* given: a wheel, whatever it calls itself */
         int rot = rt_cfg_int("wheel_rotation", 0), lock = rt_cfg_int("wheel_lock", 270);
         if (rot >= 40 && lock >= 40 && lock < rot) g_wheel_scale = (float)rot / (float)lock;
     }
@@ -361,23 +393,56 @@ static void wheel_open(int index) {      /* under g_m */
                    g_haptic_emulate ? ": one constant force, worked out at each poll" : "");
         }
     } else rt_log("input: no force feedback (%s)", SDL_GetError());
+    if (!g_haptic && g_wheel_virtual && getenv("NFS4_FFSIM") && (g_ffsim = fopen(getenv("NFS4_FFSIM"), "w")) != NULL) {
+        g_haptic_ok = SDL_HAPTIC_SINE | SDL_HAPTIC_TRIANGLE | SDL_HAPTIC_SPRING | SDL_HAPTIC_CONSTANT;
+        g_haptic_emulate = getenv("NFS4_FFSIM_CONST") != NULL;
+    }
     memset(&g_fx, 0, sizeof g_fx);
 }
 
 /* ---- forces (under g_m) ---- */
+/* Effects go to the driver only when they change (#7). An update may start a playing effect over (DirectInput's
+ * SetParameters without DIEP_NORESTART, which SDL never sets). All four used to go out with every change of the
+ * spring or the engine's hum, up to every tick: a road vibration of 45 to 140 ms a cycle then kept beginning again
+ * with its positive half, and had a steady pull to one side in it. tools/tests/ff_sim.py measures it. */
+static SDL_HapticEffect g_haptic_sent[4];
 /* create, update, start or stop effect k; restart: start it again even if it runs (the knock, which
  * ends by itself after its time) */
 static void fx_run(int k, SDL_HapticEffect *e, int on, int restart) {
     if (!on) {
-        if (g_haptic_fx[k] >= 0 && g_haptic_run[k]) SDL_HapticStopEffect(g_haptic, g_haptic_fx[k]);
+        if (g_haptic_fx[k] >= 0 && g_haptic_run[k]) hx_stop(k);
         g_haptic_run[k] = 0;
         return;
     }
     if (g_haptic_fx[k] < 0) {
-        g_haptic_fx[k] = SDL_HapticNewEffect(g_haptic, e);
+        g_haptic_fx[k] = hx_new(k, e);
         if (g_haptic_fx[k] < 0) { rt_log("input: force effect %d: %s", k, SDL_GetError()); return; }
-    } else SDL_HapticUpdateEffect(g_haptic, g_haptic_fx[k], e);
-    if (!g_haptic_run[k] || restart) { SDL_HapticRunEffect(g_haptic, g_haptic_fx[k], 1); g_haptic_run[k] = 1; }
+    } else if (memcmp(&g_haptic_sent[k], e, sizeof *e)) hx_update(k, e);
+    g_haptic_sent[k] = *e;
+    if (!g_haptic_run[k] || restart) { hx_run(k); g_haptic_run[k] = 1; }
+}
+
+/* Vibration k (effects 1 and 2). A change waits until the one playing is at the end of a cycle, WAVE_HOLD ms or more
+ * after the last, and goes on at the phase it is at: whether or not the driver starts it over, whole cycles are
+ * played and the force's mean stays 0. */
+#define WAVE_HOLD 200u
+static struct { SDL_HapticEffect want; uint32_t at; float phase; uint32_t cycle; int pending; } g_wave[2];
+static void wave_run(int k, SDL_HapticEffect *e, int on) {
+    uint32_t now = plat_ticks_ms();
+    float pos = 0;
+    if (on && g_haptic_run[1 + k]) {
+        if (!memcmp(&g_wave[k].want, e, sizeof *e)) { g_wave[k].pending = 0; return; }
+        pos = g_wave[k].phase + (float)(now - g_wave[k].at) / (float)g_wave[k].want.periodic.period;
+        if (!g_wave[k].pending || now - g_wave[k].at < WAVE_HOLD || (uint32_t)pos == g_wave[k].cycle) {
+            g_wave[k].pending = 1; g_wave[k].cycle = (uint32_t)pos;
+            return;
+        }
+        pos -= (float)(uint32_t)pos;
+    }
+    g_wave[k].pending = 0;
+    if (on) { g_wave[k].want = *e; g_wave[k].at = now; g_wave[k].phase = pos; }
+    e->periodic.phase = (Uint16)(pos * 36000.0f);
+    fx_run(1 + k, e, on, 0);
 }
 
 static Sint16 s16(float v) { v *= 32767.0f; return (Sint16)(v > 32767 ? 32767 : v < -32767 ? -32767 : v); }
@@ -390,7 +455,7 @@ static void haptic_apply(void) {
     int inv = f->gain < 0, k;
     uint32_t now = plat_ticks_ms();      /* the clock of the knock's end (dinput.c) */
     static uint32_t knock_was;
-    if (!g_haptic) return;
+    if (!g_haptic && !g_ffsim) return;
     if (g_haptic_emulate) {
         float pos = g_wheel ? SDL_JoystickGetAxis(g_wheel, g_wheel_steer) / 32768.0f : 0;
         float force = f->on ? wheelfx_force(f, pos, now) : (inv ? 0.25f : -0.25f) * pos;   /* outside a race: light centring */
@@ -432,19 +497,22 @@ static void haptic_apply(void) {
         e.periodic.length = SDL_HAPTIC_INFINITY;
         e.periodic.period = (Uint16)(f->wave[k].period_us / 1000u ? f->wave[k].period_us / 1000u : 1u);
         e.periodic.magnitude = s16(f->wave[k].mag * g);
-        fx_run(1 + k, &e, on, 0);
+        wave_run(k, &e, on);
     }
     {   /* the jolt: a 20 Hz knock for its time */
         int32_t left = (int32_t)(f->knock_until - now);
-        int on = f->on && f->knock > 0 && left > 0;
+        int on = f->on && f->knock > 0 && left > 0, cycles = on && left > 75 ? (left + 25) / 50 : 1;
+        static int side = 1;
+        if (on && g_haptic_run[3] && f->knock_until == knock_was) return;   /* it is playing */
+        if (on) side = -side;            /* one jolt may cut the last one short: they start to either side in turn */
         memset(&e, 0, sizeof e);
         e.type = SDL_HAPTIC_SINE;
         e.periodic.direction.type = SDL_HAPTIC_CARTESIAN;
         e.periodic.direction.dir[0] = 1;
-        e.periodic.length = (Uint32)(on ? left : 1);
-        e.periodic.period = 50;
-        e.periodic.magnitude = s16(f->knock * 0.8f * g);
-        fx_run(3, &e, on, on && f->knock_until != knock_was);   /* a new jolt starts it again */
+        e.periodic.period = (Uint16)(on && left > cycles ? left / cycles : 1);   /* about 50 ms: whole cycles */
+        e.periodic.length = (Uint32)(cycles * e.periodic.period);
+        e.periodic.magnitude = (Sint16)(side * s16(f->knock * 0.8f * g));
+        fx_run(3, &e, on, on);
         knock_was = on ? f->knock_until : 0;
     }
 }
@@ -453,7 +521,7 @@ int input_wheel(void) {
     int r;
     if (x86_det) return 0;
     SDL_LockMutex(g_m);
-    r = g_haptic != NULL;
+    r = g_haptic != NULL || g_ffsim != NULL;
     SDL_UnlockMutex(g_m);
     return r;
 }
@@ -461,7 +529,7 @@ int input_wheel(void) {
 void input_wheel_fx(const WheelFx *fx) {
     SDL_LockMutex(g_m);
     g_fx = *fx;
-    if (g_haptic && !g_haptic_emulate) haptic_apply();
+    if (!g_haptic_emulate) haptic_apply();
     SDL_UnlockMutex(g_m);
 }
 
@@ -679,7 +747,7 @@ void input_poll(uint8_t keys[256], InputPad *pad) {
     read_pad(g_pad, pad);
     if (!x86_det) {
         read_wheel(pad);
-        if (g_haptic && g_haptic_emulate) haptic_apply();
+        if (g_haptic_emulate || g_wave[0].pending || g_wave[1].pending) haptic_apply();
     }
     keyq_pad(pad);
     SDL_UnlockMutex(g_m);

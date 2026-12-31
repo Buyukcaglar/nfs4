@@ -103,3 +103,24 @@ int native_004d09b0(Cpu *c) {
     thrash_shift_x(-(float)((w - hud) / 2));
     return 1;
 }
+
+/* 0x487810, the resolution list, built from the driver's modes each time it is needed: the TV shapes
+ * instead where the port offers them (thrash.c) */
+void thrash_shapes_list(void);
+void nfs4_00487810_lifted(Cpu *c);
+int native_00487810(Cpu *c) {
+    nfs4_00487810_lifted(c);
+    thrash_shapes_list();
+    return 1;
+}
+
+/* The game's default graphics settings have its Wide Screen option on, black bands above and below the
+ * road. Where a 4:3 screen can be chosen (elsewhere the race is wide and the option forced off) new
+ * settings start with it off; the player can still turn it on. */
+extern int thrash_screen_shapes;
+void nfs4_004c2440_lifted(Cpu *c);
+int native_004c2440(Cpu *c) {
+    nfs4_004c2440_lifted(c);
+    if (thrash_screen_shapes) ST32(CFG_LETTERBOX, 0);
+    return 1;
+}

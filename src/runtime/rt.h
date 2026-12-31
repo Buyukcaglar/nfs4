@@ -74,6 +74,7 @@ extern char g_guest_cwd[260];
 void rt_dump(Cpu *c);
 void rt_sched_dump(void);    /* every guest thread and its wait state, to the log */   /* registers, stack and recent functions to the log */
 void rt_log(const char *fmt, ...);
+void rt_cfg_save(const char *key, const char *val);   /* port.txt: sets the key's line (or adds one) and saves the file */
 void rt_log_open(const char *path);
 /* The port's own options (core.c): USER/port.txt, "key = value" lines, written with the defaults and
  * their explanations when missing. rt_cfg_str returns def when the key is absent. */

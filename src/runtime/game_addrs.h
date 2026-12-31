@@ -59,6 +59,11 @@
 #define SPECS_SLOW 0x178u
 #define CAR_RATIO 0x4a0u
 #define CAR_REV 0x43cu
+/* The cockpit's steering wheel (_W, 0x4d23bd): it turns by -60 * CAR_STEER / 65536 of a whole turn, 42 degrees
+ * each way at full lock (CAR_STEER 128); WHEEL_TURN_RET is where 0x546d10 returns to when it makes that turn */
+#define CAR_STEER 0x464u
+#define WHEEL_TURN_RET 0x4d23ceu
+#define WHEEL_TURN_FULL (60.0f * 128.0f / 65536.0f)
 /* the name edit (dinput.c, on-screen keyboard), opened by 0x4820f0, its keys in 0x482470 */
 #define EDIT_OPEN 0x726c10u             /* byte: a front-end dialog is open */
 #define EDIT_TYPE 0x726c14u             /* dword: its type, 3 = text edit */
@@ -68,6 +73,11 @@
 #define CFG_RES_IDX 0x7c3d20u           /* place in the resolution list, 0x487840 */
 #define CFG_RES_W 0x7c3d24u             /* width and depth, from which 0x51a530 picks the mode again */
 #define CFG_RES_BPP 0x7c3d28u
+/* the resolution list 0x487810 builds: its length, its text ids (16-bit, RES_TEXT + n), its entries */
+#define RES_COUNT 0x727524u
+#define RES_IDS 0x7274f8u
+#define RES_LIST 0x727528u
+#define RES_TEXT 0x95au
 #define CFG_LETTERBOX 0x7c3d5cu         /* Graphics: letterboxed race view, half the width high */
 /* the display mode in use, a copy of the driver's 40-byte entry (0x51a710) */
 #define MODE_W 0x8539a4u

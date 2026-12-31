@@ -19,6 +19,7 @@ Modern Patch v0.1.0 by VEG ([veg.by](https://veg.by)).
     Windows (option `resolution`).
   - The view widens to the screen (Hor+) and the HUD keeps its 4:3 shape, with its panels at the
     screen's sides.
+  - PS3 on a 4:3 TV: Options > Graphics > Screen Size, 16:9 or 4:3 (option `aspect`).
 - **Graphics:** the game's graphics options start at their highest; anti-aliasing, mipmaps and
   anisotropic filtering are port options.
 - **Controllers with analog steering and rumble:**
@@ -48,9 +49,9 @@ Each release file comes with a short guide:
 
 | Platform | File | Guide |
 |---|---|---|
-| Windows | `NFS4-v1.0.4-Windows-x64.zip` | `README.txt` inside |
-| PS3 | `NFS4-v1.0.4-PS3-NFS400001-nodata.pkg` | `README-PS3.txt` |
-| PS Vita | `NFS4-v1.0.4-PSVita-nodata.vpk` | `README-PSVita.txt` |
+| Windows | `NFS4-v1.0.5-Windows-x64.zip` | `README.txt` inside |
+| PS3 | `NFS4-v1.0.5-PS3-NFS400001-nodata.pkg` | `README-PS3.txt` |
+| PS Vita | `NFS4-v1.0.5-PSVita-nodata.vpk` | `README-PSVita.txt` |
 
 In short, every platform needs a **game folder**: the game with the Modern Patch v0.1.0 applied.
 

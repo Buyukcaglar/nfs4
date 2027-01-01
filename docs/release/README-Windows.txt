@@ -1,4 +1,4 @@
-Need for Speed: High Stakes - native Windows port, v1.0.5
+Need for Speed: High Stakes - native Windows port, v1.0.6
 https://github.com/Buyukcaglar/nfs4
 
 This program is made from a translation of the game's own program. It contains none of the game's
@@ -44,7 +44,8 @@ free Modern Patch v0.1.0 by VEG (https://veg.by).
    feedback turns the wheel. As in the original, the wheel's whole turn is the game's full lock (set
    it in the wheel's driver); USER\port.txt has wheel_rotation, wheel_lock, wheel_force and
    wheel_invert. Other joysticks (flight sticks, HOTAS) work the same way, and the Controllers menu
-   can choose any of their first six axes.
+   can choose any of their first six axes (it calls Z and its rotation "Axis Z" and "Axis z").
+   If the forces pull to one side or feel wrong, try wheel_effects = constant in USER\port.txt.
    The cockpit's steering wheel turns 84 degrees, as in the original: wheel_animation = lock in
    USER\port.txt turns it as far as yours, and wheel_animation = 900 (for example) that many degrees
    lock to lock.
@@ -66,6 +67,8 @@ free Modern Patch v0.1.0 by VEG (https://veg.by).
 
    Settings, records and saved games are kept in the USER folder beside nfs4.exe, with the log
    (nfs4.log). The game folder is never written to. USER\port.txt holds the port's own options.
+
+   To update, unzip the new version over the old folder, or copy the old USER folder into the new one.
 
 NEEDS: Windows 10 or later (64-bit), a graphics card with OpenGL 2.1.
 

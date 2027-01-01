@@ -24,7 +24,9 @@ typedef struct InputPad {
     /* PC: a joystick that is not a wheel (a flight stick, a HOTAS) also shows its own first six axes as
      * the game's X, Y, Z, Rx, Ry, Rz, as DirectInput did, so each can be bound (#22) */
     int jraw;                           /* jaxis[] is set */
+    int jn;                             /* how many of them it has */
     int16_t jaxis[6];                   /* -32768..32767 as the device reports them */
+    uint8_t pad_l2, pad_r2;             /* with jraw: l2, r2 of a controller alone, without the joystick's axes taken as pedals */
 } InputPad;
 
 /* Current state: keys[] indexed by DirectInput key code (DIK_*), non-zero = down. */

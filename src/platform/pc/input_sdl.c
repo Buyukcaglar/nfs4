@@ -119,12 +119,13 @@ void input_sdl_init(void) {
     SDL_InitSubSystem(SDL_INIT_JOYSTICK | SDL_INIT_GAMECONTROLLER | SDL_INIT_HAPTIC);
     /* tests: NFS4_TEST_WHEEL=steer,accelerator,brake (-1..1, 0..1, 0..1) attaches a virtual wheel
      * (steering, two pedals resting at +32767) that is held there from 5 s after start, or follows a
-     * timeline: ms:steer,accelerator,brake[,buttons in hex];... */
+     * timeline: ms:steer,accelerator,brake[,buttons in hex];... NFS4_TEST_AXES gives it eight axes with a
+     * timeline of their own, over the wheel's three: ms:a,b,c,d,e,f,g,h;... (-1..1 each) */
     if (getenv("NFS4_TEST_WHEEL") && !x86_det) {
         SDL_VirtualJoystickDesc d;
         SDL_zero(d);
         d.version = SDL_VIRTUAL_JOYSTICK_DESC_VERSION;
-        d.type = SDL_JOYSTICK_TYPE_WHEEL; d.naxes = 3; d.nbuttons = 25; d.nhats = 1;
+        d.type = SDL_JOYSTICK_TYPE_WHEEL; d.naxes = getenv("NFS4_TEST_AXES") ? 8 : 3; d.nbuttons = 25; d.nhats = 1;
         if (getenv("NFS4_TEST_WHEEL_NAME") && !SDL_strcasestr(getenv("NFS4_TEST_WHEEL_NAME"), "wheel") &&
             !SDL_strcasestr(getenv("NFS4_TEST_WHEEL_NAME"), "racing")) d.type = SDL_JOYSTICK_TYPE_FLIGHT_STICK;   /* a joystick (#22) */
         d.vendor_id = 0x046d; d.product_id = 0xc24f;   /* a G29 */
@@ -161,6 +162,15 @@ static void test_wheel(SDL_Joystick *j, int start) {   /* under g_m */
     SDL_JoystickSetVirtualAxis(j, 0, (Sint16)(st * 32767));
     SDL_JoystickSetVirtualAxis(j, 1, (Sint16)(32767 - gas * 65535));
     SDL_JoystickSetVirtualAxis(j, 2, (Sint16)(32767 - brk * 65535));
+    if (getenv("NFS4_TEST_AXES")) {
+        const char *q = getenv("NFS4_TEST_AXES");
+        float v[8];
+        unsigned ms;
+        while (q && *q && sscanf(q, "%u:%f,%f,%f,%f,%f,%f,%f,%f", &ms, v, v + 1, v + 2, v + 3, v + 4, v + 5, v + 6, v + 7) == 9 && SDL_GetTicks() >= ms) {
+            for (i = 0; i < 8; i++) SDL_JoystickSetVirtualAxis(j, i, (Sint16)(v[i] * 32767));
+            if ((q = strchr(q, ';'))) q++;
+        }
+    }
     SDL_JoystickUpdate();                /* the test runs on the game thread: apply the values now */
 }
 
@@ -382,7 +392,8 @@ static void wheel_open(int index) {      /* under g_m */
     g_haptic = SDL_JoystickIsHaptic(j) == SDL_TRUE ? SDL_HapticOpenFromJoystick(j) : NULL;
     if (g_haptic) {
         g_haptic_ok = SDL_HapticQuery(g_haptic);
-        g_haptic_emulate = !(g_haptic_ok & SDL_HAPTIC_SPRING) || !(g_haptic_ok & SDL_HAPTIC_SINE);
+        g_haptic_emulate = !(g_haptic_ok & SDL_HAPTIC_SPRING) || !(g_haptic_ok & SDL_HAPTIC_SINE) ||
+                           (!SDL_strcasecmp(rt_cfg_str("wheel_effects", "auto"), "constant") && (g_haptic_ok & SDL_HAPTIC_CONSTANT));
         if (g_haptic_emulate && !(g_haptic_ok & SDL_HAPTIC_CONSTANT)) {
             rt_log("input: the wheel has neither spring and sine nor constant force effects: no forces");
             SDL_HapticClose(g_haptic); g_haptic = NULL;
@@ -490,8 +501,9 @@ static void haptic_apply(void) {
     for (k = 0; k < 2; k++) {           /* the vibrations along the steering axis */
         int on = f->on && f->wave[k].on;
         memset(&e, 0, sizeof e);
-        e.type = f->wave[k].square ? SDL_HAPTIC_TRIANGLE : SDL_HAPTIC_SINE;
-        if (!(g_haptic_ok & e.type)) e.type = SDL_HAPTIC_SINE;
+        /* the game's square waves too (#7): PXN's wheels claim every shape but play only sines (Linux's
+         * hid-universal-pidff sends them nothing else); the triangles sent before pulled a V99 to one side */
+        e.type = SDL_HAPTIC_SINE;
         e.periodic.direction.type = SDL_HAPTIC_CARTESIAN;
         e.periodic.direction.dir[0] = 1;
         e.periodic.length = SDL_HAPTIC_INFINITY;
@@ -703,7 +715,11 @@ static void read_wheel(InputPad *pad) {  /* under g_m */
     if (abs((int)(x * 32767)) > abs(pad->lx)) pad->lx = (int16_t)(x * 32767);
     if (!g_wheel_is_wheel) {            /* a joystick: its own axes as well (#22) */
         pad->jraw = 1;
-        for (i = 0; i < 6; i++) pad->jaxis[i] = i < g_wheel_naxes ? SDL_JoystickGetAxis(g_wheel, i) : 0;
+        pad->jn = SDL_min(g_wheel_naxes, 6);
+        pad->pad_l2 = pad->l2; pad->pad_r2 = pad->r2;
+        for (i = 0; i < pad->jn; i++) pad->jaxis[i] = SDL_JoystickGetAxis(g_wheel, i);
+        /* a pedal in Y's place rests at one end: as Y it read full gas or full brake for ever (nfspu #2) */
+        if (g_wheel_naxes > 1 && (!g_wheel_known[1] || g_wheel_rest[1])) pad->jaxis[1] = 0;
     }
     if (g_wheel_lever >= 0 && g_wheel_is_wheel) {   /* a joystick's Y reaches the game as Y itself (#22) */
         int v = SDL_JoystickGetAxis(g_wheel, g_wheel_lever);   /* -32768..32767: -v >> 7 reaches 256 */
